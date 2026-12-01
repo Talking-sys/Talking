@@ -21,6 +21,7 @@ build/
 .env
 .env.*
 !.env.example
+!.env.production.example
 *.p8
 *.pem
 *.key

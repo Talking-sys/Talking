@@ -44,7 +44,17 @@ docker compose up --build
 # optional S3 (MinIO): docker compose --profile s3 up
 ```
 
-Compose sets `DATABASE_URL` and `REDIS_URL`. The app still runs if those pings fail in a bare `python main.py serve` with empty URLs. Image default Whisper model is `base` so a laptop CPU can boot; override with `WHISPER_MODEL=large-v3`.
+Compose sets `DATABASE_URL` and `REDIS_URL`. The app still runs if those pings fail in a bare `python main.py serve` with empty URLs. Image default Whisper model is `base` so a laptop CPU can boot; override with `WHISPER_MODEL=large-v3`. The image entrypoint runs `alembic upgrade head` when `DATABASE_URL` is set (`SKIP_MIGRATIONS=1` to skip).
+
+Production compose (loopback only, no published DB ports):
+
+```bash
+cp .env.production.example .env.production   # fill secrets on the host; never commit
+python main.py check-prod
+docker compose -f docker-compose.prod.yml --env-file .env.production up --build -d
+```
+
+See `docs/DEPLOY.md`.
 
 ## Environment
 
@@ -98,16 +108,20 @@ Never commit `.env` or keys. GPL TTS (`edge-tts`, piper / espeak-ng) is listed i
 7. Open `/translate` for hold-to-talk voice translation: **Живой перевод** streams while the button is held (A↔B, auto-detect, optional TTS); **Запись** records then transcribes and translates (slide-left cancel). Optionally attach the clip to chat as a `voice_note`.
 8. The **Чат** pane on `/` accepts a URL; Talking unfurls a preview card. Tap the card for the sandboxed mini-browser (or «Открыть снаружи»). Long-press / ⋮ / ↑ on your own text to **Изменить**; the bubble shows **изменено**.
 
-## Hosting outline (expand later)
+## Hosting
 
-Not a production runbook yet — see `docs/ROADMAP.md` module **M12**.
+Working path: **SSH + Docker Compose** behind TLS. Runbook: `docs/DEPLOY.md`.
+Copy `.env.production.example` → `.env.production` on the host. CI job
+`deploy` runs `scripts/ci-deploy.sh`: live push to `main` when
+`DEPLOY_HOST` and `DEPLOY_SSH_KEY` are set; **skips with exit 0** otherwise.
 
-1. Build the `Dockerfile` image; keep secrets in the orchestrator, not in layers.
-2. **EKS** in Virginia (`us-east-1`), Frankfurt (`eu-central-1`), Tokyo (`ap-northeast-1`) behind **Global Accelerator**.
-3. **Aurora PostgreSQL Global Database** + **PgBouncer**; **ElastiCache Redis**; **SQS** (or Redis streams) for offline replay and archive upload.
-4. **HPA** on CPU and in-flight WebSocket sessions.
-5. **Cloudflare** CDN + Registrar; origin allowlist; **R2** via `S3_*`.
-6. GitHub Actions: tests on every PR. The `deploy` job is **stubbed** (`if: false`) until AWS/Cloudflare secrets exist.
+Long-term EKS / Aurora / Global Accelerator is still the M12 outline in
+`docs/ROADMAP.md`. No AWS credentials exist in this repo and none are invented.
+
+1. Build the `Dockerfile` image; keep secrets in `.env.production` on the host, not in layers.
+2. Postgres + Redis in `docker-compose.prod.yml` (not published). Alembic to `head` before serve.
+3. TLS terminator in front of `127.0.0.1:8000` (Cloudflare tunnel / Caddy / nginx).
+4. Optional later: **EKS** in Virginia, Frankfurt, Tokyo behind **Global Accelerator**; **Aurora Global** + PgBouncer; ElastiCache; R2 via `S3_*`.
 
 ## Open-core boundary
 

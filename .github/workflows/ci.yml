@@ -56,10 +56,22 @@ jobs:
         run: bandit -q -r talking -x talking/static || true
 
   deploy:
-    # Stubbed until hosting secrets exist (EKS/Cloudflare). Do not enable.
-    if: false
+    # Real target: SSH + docker compose on DEPLOY_HOST (see docs/DEPLOY.md).
+    # Skips with exit 0 when DEPLOY_HOST / DEPLOY_SSH_KEY are unset, and on
+    # any event that is not a push to main. Never invents credentials.
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Deploy on push to main
-        run: echo "Deploy step is disabled until secrets exist. See docs/ROADMAP.md M12."
+      - uses: actions/checkout@v4
+      - name: Deploy or skip
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          DEPLOY_EVENT: ${{ github.event_name }}
+          DEPLOY_REF: ${{ github.ref }}
+        run: bash scripts/ci-deploy.sh
