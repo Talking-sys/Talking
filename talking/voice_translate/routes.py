@@ -200,10 +200,14 @@ def register_voice_translate(app: FastAPI) -> None:
             message = _attach_voice_note(app, uid, did, blob, dur, peaks, result)
             audio_retained = True
         want_tts = str(tts).strip().lower() in ("1", "true", "yes", "on")
+        public = result.to_public()
+        if getattr(s, "address_detect", True):
+            from talking.geo.annotate import annotate_payload
+            public = annotate_payload(public, geocoder=getattr(app.state, "geocoder", None) or getattr(app.state.engine, "geocoder", None))
         body = {
             "ok": True,
             "mode": "record",
-            **result.to_public(),
+            **public,
             "duration_ms": dur,
             "tts": want_tts,
             "audio_retained": audio_retained,

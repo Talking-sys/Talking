@@ -280,6 +280,13 @@ class Settings:
         default_factory=lambda: _env_int("VOICE_TRANSLATE_MAX_QUEUE", 64)
     )
 
+    # Street-address detection in the speech feed. Detection is local regex
+    # (on by default). Nominatim geocoding is optional and off by default.
+    address_detect: bool = field(default_factory=lambda: _env_bool("ADDRESS_DETECT", True))
+    geocode_provider: str = field(default_factory=lambda: _env("GEOCODE_PROVIDER", "off"))
+    geocode_url: str = field(default_factory=lambda: _env("GEOCODE_URL", ""))
+    geocode_timeout_s: float = field(default_factory=lambda: _env_float("GEOCODE_TIMEOUT_S", 3.0))
+
     @property
     def production(self) -> bool:
         return self.app_env.lower() in ("production", "prod")

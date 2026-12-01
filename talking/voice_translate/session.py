@@ -265,6 +265,9 @@ class LiveTranslateSession:
             "src_name": display_name(direction.src),
             "tgt_name": display_name(direction.tgt),
         }
+        if not hyp.partial and getattr(self.engine.s, "address_detect", True):
+            from talking.geo.annotate import annotate_payload
+            ev = annotate_payload(ev, geocoder=getattr(self.engine, "geocoder", None))
         self.emit(ev)
         if not hyp.partial and self.tts and translation:
             self.emit({"type": "speak_browser", "id": utt_id, "lang": direction.tgt, "text": translation})

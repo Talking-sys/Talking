@@ -27,6 +27,8 @@ from .commercial.client import verify_webhook
 from .config import Settings, WHISPER_MODELS
 from .engine import Engine
 from .games import not_implemented as games_stub
+from .geo.geocode import build_geocoder
+from .geo.routes import register_geo
 from .ids import secure_dir
 from .identity import handshake_websocket, request_user_id, server_user_id
 from .languages import languages_payload
@@ -108,6 +110,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
     chat_msg_limiter = TokenBucket(s.chat_msg_rate_per_min)
     chat_edit_limiter = TokenBucket(s.chat_edit_rate_per_min)
     app.state.chat_edit_limiter = chat_edit_limiter
+    app.state.geocoder = build_geocoder(s)
+    geo_limiter = TokenBucket(20)
 
     def _limit(request: Request):
         if not api_limiter.allow(client_ip(request)):
@@ -214,6 +218,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
             "max_segment_s": s.max_segment_s,
             "user_id": eng.store.get("user_id") or "local",
             "auth_mode": s.auth_mode,
+            "address_detect": s.address_detect,
+            "geocode_provider": getattr(eng, "geocoder", None).provider if getattr(eng, "geocoder", None) else "off",
         }
 
     @app.post("/api/settings")
@@ -287,6 +293,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
     app.state.messages = messages
 
     register_unfurl_routes(app, unfurl=unfurl, limiter=unfurl_limiter)
+    register_geo(app, limiter=geo_limiter)
     register_message_routes(
         app, store=messages, unfurl=unfurl, limiter=chat_msg_limiter,
         edit_limiter=chat_edit_limiter,

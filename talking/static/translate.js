@@ -209,8 +209,15 @@
     $("current").classList.toggle("speaker-b", ev.speaker === "b");
     $("curSpeaker").textContent = ev.speaker === "b" ? t("speakerB") : t("speakerA");
     $("curPair").textContent = (ev.src_lang || "") + (ev.tgt_lang ? " → " + ev.tgt_lang : "");
-    if (ev.text) $("curOrig").textContent = ev.text;
-    if (ev.translation) $("curTgt").textContent = ev.translation;
+    const Addr = window.TalkingAddresses;
+    if (ev.text) {
+      if (Addr) Addr.fill($("curOrig"), ev.text, Addr.forField(ev.addresses, "text"));
+      else $("curOrig").textContent = ev.text;
+    }
+    if (ev.translation) {
+      if (Addr) Addr.fill($("curTgt"), ev.translation, Addr.forField(ev.addresses, "translation"));
+      else $("curTgt").textContent = ev.translation;
+    }
   }
 
   function commitTurn(ev) {
@@ -220,8 +227,16 @@
       '<p class="orig"></p><p class="big"></p>';
     art.querySelector(".speaker").textContent = ev.speaker === "b" ? t("speakerB") : t("speakerA");
     art.querySelector(".pair").textContent = (ev.src_lang || "") + (ev.tgt_lang ? " → " + ev.tgt_lang : "");
-    art.querySelector(".orig").textContent = ev.text || "";
-    art.querySelector(".big").textContent = ev.translation || ev.text || "";
+    const Addr = window.TalkingAddresses;
+    const orig = ev.text || "";
+    const big = ev.translation || ev.text || "";
+    if (Addr) {
+      Addr.fill(art.querySelector(".orig"), orig, Addr.forField(ev.addresses, "text"));
+      Addr.fill(art.querySelector(".big"), big, Addr.forField(ev.addresses, "translation"));
+    } else {
+      art.querySelector(".orig").textContent = orig;
+      art.querySelector(".big").textContent = big;
+    }
     $("turns").prepend(art);
     $("current").hidden = true;
     $("curOrig").textContent = "";
@@ -506,6 +521,7 @@
         tgt_lang: body.tgt_lang,
         text: body.text,
         translation: body.translation,
+        addresses: body.addresses,
       });
       if (state.tts && body.speak) speak(body.speak.text, body.speak.lang);
       else if (state.tts && body.translation) speak(body.translation, body.tgt_lang);

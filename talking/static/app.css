@@ -40,6 +40,30 @@ select { background: #0e1628; color: var(--ink); border: 1px solid #2a3654; bord
 .item .src { color: var(--ink); }
 .item .tgt { color: var(--teal); font-size: 1.05rem; }
 .item.queued .tgt { color: #fbbf24; }
+.addr-link {
+  display: inline; padding: 0; margin: 0; border: 0; background: none;
+  color: var(--teal); text-decoration: underline; text-underline-offset: 2px;
+  cursor: pointer; font: inherit;
+}
+.addr-miss { color: #7b8499; }
+.addr-sheet {
+  position: fixed; inset: 0; background: #020617aa; z-index: 40;
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.addr-sheet[hidden] { display: none !important; }
+.addr-sheet-card {
+  width: min(520px, 100%); background: var(--card); border-radius: 20px 20px 0 0;
+  padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); display: grid; gap: 10px;
+}
+.addr-sheet-title { margin: 0; font-weight: 600; }
+.addr-sheet-apps { display: grid; gap: 8px; }
+.addr-app {
+  display: block; text-align: center; text-decoration: none; color: var(--ink);
+  background: #0e1628; border: 1px solid #2a3654; border-radius: 12px; padding: 12px;
+}
+.addr-sheet-cancel {
+  border: 0; background: transparent; color: var(--muted); padding: 10px; font: inherit; cursor: pointer;
+}
 .item.cmd { border: 1px solid var(--violet); }
 .empty { color: var(--muted); text-align: center; }
 footer { color: var(--muted); font-size: 12px; text-align: center; padding: 12px var(--pad) calc(16px + env(safe-area-inset-bottom)); }

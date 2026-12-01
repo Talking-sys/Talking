@@ -68,9 +68,14 @@
     if (ev.src_lang || ev.tgt_lang) {
       row.querySelector(".langs").textContent = (ev.src_lang || "") + (ev.tgt_lang ? " → " + ev.tgt_lang : "");
     }
-    if (ev.text) row.querySelector(".src").textContent = ev.text;
+    const Addr = window.TalkingAddresses;
+    if (ev.text) {
+      if (Addr) Addr.fill(row.querySelector(".src"), ev.text, Addr.forField(ev.addresses, "text"));
+      else row.querySelector(".src").textContent = ev.text;
+    }
     if (ev.translation) {
-      row.querySelector(".tgt").textContent = ev.translation;
+      if (Addr) Addr.fill(row.querySelector(".tgt"), ev.translation, Addr.forField(ev.addresses, "translation"));
+      else row.querySelector(".tgt").textContent = ev.translation;
       row.classList.remove("queued");
     }
     if (ev.type === "queued") {
@@ -206,6 +211,11 @@
     $("model").value = LS.getItem("whisper_model") || settings.whisper_model || "large-v3";
     setPause(LS.getItem("pause_ms") || settings.pause_ms || 800, false);
     $("clientVad").checked = state.clientVad;
+    const addrBox = $("addrDetect");
+    if (addrBox && window.TalkingAddresses) {
+      addrBox.checked = window.TalkingAddresses.enabled();
+      addrBox.addEventListener("change", () => window.TalkingAddresses.setEnabled(addrBox.checked));
+    }
     await connect();
   }
 
