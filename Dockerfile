@@ -15,7 +15,9 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && useradd -m -u 10001 app
 
 COPY . .
-RUN mkdir -p /app/data && chown -R app:app /app/data
+RUN chmod +x /app/scripts/docker-entrypoint.sh \
+    && mkdir -p /app/data \
+    && chown -R app:app /app/data
 
 USER app
 ENV APP_DATA_DIR=/app/data \
@@ -26,7 +28,8 @@ ENV APP_DATA_DIR=/app/data \
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"
 
+ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]
 CMD ["python", "main.py", "serve"]
