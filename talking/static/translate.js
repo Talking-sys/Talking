@@ -259,6 +259,10 @@
       case "speak_browser":
         speak(ev.text, ev.lang);
         break;
+      case "ads_required":
+        if (window.TalkingAds) window.TalkingAds.show(ev.break);
+        toast("Реклама");
+        break;
       case "notice":
       case "error":
         toast(ev.text || ev.reason || t("premium"));

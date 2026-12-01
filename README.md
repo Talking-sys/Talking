@@ -77,6 +77,7 @@ Compose sets `DATABASE_URL` and `REDIS_URL`. The app still runs if those pings f
 | `GEOCODE_PROVIDER` | `off` | `nominatim` looks up coordinates (optional, off). See `docs/GEO.md` |
 | `LOYALTY_TOASTS` | `0` | Level-up toasts stay silent until the user enables them |
 | `ADMIN_TOKEN` | empty | Gates `/admin/bonuses`. Empty = off. Header only, never in the URL |
+| `ADS_ENABLED` | `0` | Free/trial 2×30 s ads every 15 min of active translation. Paid licence disables. See `docs/ADS.md` |
 | `APP_SECRET_KEY` | auto file | HMAC for cookies and WS tokens (do not commit). Required in production |
 | `UNFURL_STUB` | `0` | `1` skips outbound HTTP (tests / demo cards) |
 | `UNFURL_RATE_PER_MIN` | `20` | Unfurl API rate limit per IP |
@@ -141,6 +142,7 @@ Never put real keys in source. Empty `SDK_API_KEYS` disables the SDK routes.
 - `docs/GOOGLE_SCOPES.md` — Google OAuth checklist
 - `docs/GEO.md` — street addresses in the speech feed, optional Nominatim
 - `docs/LOYALTY.md` — active translation hours, bonus ladder, admin Bonuses
+- `docs/ADS.md` — ad breaks, placeholder creatives, commercial `AdSource` hook
 - `docs/SECURITY_AUDIT.md` — seven layers (skeleton)
 - `docs/CHAT_EDITING.md` — Telegram-like edits + merge notes for the notes PR
 - `docs/CHAT_NOTES.md` — voice notes / кружочки

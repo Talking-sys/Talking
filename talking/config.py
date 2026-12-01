@@ -292,6 +292,13 @@ class Settings:
     loyalty_toasts: bool = field(default_factory=lambda: _env_bool("LOYALTY_TOASTS", False))
     admin_token: str = field(default_factory=lambda: _env("ADMIN_TOKEN", ""))
 
+    # Ads: off by default (optional). Free/trial see 2×30 s after every 15 min
+    # of active translation. Paid licence disables. Proprietary networks: ADS_SOURCE_URL.
+    ads_enabled: bool = field(default_factory=lambda: _env_bool("ADS_ENABLED", False))
+    ads_interval_s: float = field(default_factory=lambda: _env_float("ADS_INTERVAL_S", 15 * 60))
+    ads_source_url: str = field(default_factory=lambda: _env("ADS_SOURCE_URL", ""))
+    ads_source_token: str = field(default_factory=lambda: _env("ADS_SOURCE_TOKEN", ""))
+
     @property
     def production(self) -> bool:
         return self.app_env.lower() in ("production", "prod")
