@@ -28,6 +28,9 @@ from .translate import TranslationUnavailable, Translator
 from .tts import TTSEngine
 from .geo.annotate import annotate_payload
 from .geo.geocode import build_geocoder
+from .loyalty.ladder import LadderStore
+from .loyalty.service import LoyaltyService
+from .usage.ledger import UsageError, UsageLedger
 from .vad import VADSegmenter
 
 log = logging.getLogger(__name__)
@@ -166,6 +169,8 @@ class Engine:
         self.archive = archive or ArchiveManager(d, remote=s3_from_env())
         self.commercial = CommercialClient.from_settings(settings)
         self.geocoder = build_geocoder(settings)
+        self.usage = UsageLedger(d, secret=settings.log_salt or settings.secret_key)
+        self.loyalty = LoyaltyService(self.usage, LadderStore(d), commercial=self.commercial)
         self.net = "online" if not self.offline.pending_segments() else "offline"
         self._sessions: set[Session] = set()
         self._slock = threading.Lock()
@@ -264,6 +269,13 @@ class Engine:
             tgt = sess.target
             sess.partner = r.lang
             self.store.update(partner_lang=r.lang)
+
+        try:
+            acc = self.loyalty.accrue(sess.user_id, dur, source="live")
+            if acc.get("granted"):
+                sess.emit({"type": "loyalty", "granted": acc["granted"]})
+        except UsageError:
+            pass
 
         hist = self.history_for(sess.user_id)
         entry = hist.add(r.lang, tgt, r.text, dur, audio=audio, wall_time=start)

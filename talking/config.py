@@ -287,6 +287,11 @@ class Settings:
     geocode_url: str = field(default_factory=lambda: _env("GEOCODE_URL", ""))
     geocode_timeout_s: float = field(default_factory=lambda: _env_float("GEOCODE_TIMEOUT_S", 3.0))
 
+    # Loyalty hours. Toasts are silent unless the user opts in (or LOYALTY_TOASTS=1).
+    # ADMIN_TOKEN gates /admin/bonuses (empty = admin off).
+    loyalty_toasts: bool = field(default_factory=lambda: _env_bool("LOYALTY_TOASTS", False))
+    admin_token: str = field(default_factory=lambda: _env("ADMIN_TOKEN", ""))
+
     @property
     def production(self) -> bool:
         return self.app_env.lower() in ("production", "prod")

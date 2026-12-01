@@ -201,6 +201,10 @@ def register_voice_translate(app: FastAPI) -> None:
             audio_retained = True
         want_tts = str(tts).strip().lower() in ("1", "true", "yes", "on")
         public = result.to_public()
+        try:
+            app.state.loyalty.accrue(uid, min(float(dur) / 1000.0, s.max_segment_s), source="live")
+        except Exception:
+            pass
         if getattr(s, "address_detect", True):
             from talking.geo.annotate import annotate_payload
             public = annotate_payload(public, geocoder=getattr(app.state, "geocoder", None) or getattr(app.state.engine, "geocoder", None))

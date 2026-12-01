@@ -71,6 +71,7 @@ class LiveTranslateSession:
         self._dropped_frames = 0
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"live-{self.id}")
         self._utt_id: str | None = None
+        self._last_audio_s = 0.0
 
     def state(self) -> dict:
         return {
@@ -197,6 +198,7 @@ class LiveTranslateSession:
                         self._pending_job = False
                         return
                 if chunk is not None and len(chunk):
+                    self._last_audio_s = len(chunk) / float(self.engine.s.sample_rate or 16000)
                     try:
                         hyps = self.stt.feed(chunk, language=self._hint())
                     except STTUnavailable as e:
@@ -268,6 +270,17 @@ class LiveTranslateSession:
         if not hyp.partial and getattr(self.engine.s, "address_detect", True):
             from talking.geo.annotate import annotate_payload
             ev = annotate_payload(ev, geocoder=getattr(self.engine, "geocoder", None))
+        if not hyp.partial:
+            try:
+                from talking.usage.ledger import UsageError
+                audio_s = min(float(self._last_audio_s or 0), float(self.engine.s.max_segment_s))
+                if audio_s > 0:
+                    acc = self.engine.loyalty.accrue(self.user_id, audio_s, source="live")
+                    if acc.get("granted"):
+                        ev = dict(ev)
+                        ev["loyalty"] = acc["granted"]
+            except UsageError:
+                pass
         self.emit(ev)
         if not hyp.partial and self.tts and translation:
             self.emit({"type": "speak_browser", "id": utt_id, "lang": direction.tgt, "text": translation})

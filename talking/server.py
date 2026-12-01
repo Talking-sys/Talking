@@ -29,6 +29,7 @@ from .engine import Engine
 from .games import not_implemented as games_stub
 from .geo.geocode import build_geocoder
 from .geo.routes import register_geo
+from .loyalty.routes import register_loyalty
 from .ids import secure_dir
 from .identity import handshake_websocket, request_user_id, server_user_id
 from .languages import languages_payload
@@ -112,6 +113,9 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
     app.state.chat_edit_limiter = chat_edit_limiter
     app.state.geocoder = build_geocoder(s)
     geo_limiter = TokenBucket(20)
+    app.state.usage = eng.usage
+    app.state.loyalty = eng.loyalty
+    loyalty_limiter = TokenBucket(30)
 
     def _limit(request: Request):
         if not api_limiter.allow(client_ip(request)):
@@ -294,6 +298,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
 
     register_unfurl_routes(app, unfurl=unfurl, limiter=unfurl_limiter)
     register_geo(app, limiter=geo_limiter)
+    register_loyalty(app, limiter=loyalty_limiter)
     register_message_routes(
         app, store=messages, unfurl=unfurl, limiter=chat_msg_limiter,
         edit_limiter=chat_edit_limiter,
