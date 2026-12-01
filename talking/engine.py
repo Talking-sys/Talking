@@ -26,6 +26,8 @@ from .settings_store import SettingsStore, clamp_model, clamp_pause
 from .stt import FakeSTTEngine, STTEngine, STTUnavailable
 from .translate import TranslationUnavailable, Translator
 from .tts import TTSEngine
+from .geo.annotate import annotate_payload
+from .geo.geocode import build_geocoder
 from .vad import VADSegmenter
 
 log = logging.getLogger(__name__)
@@ -163,6 +165,7 @@ class Engine:
         self.offline = OfflineQueue(d, settings.buffer_seconds)
         self.archive = archive or ArchiveManager(d, remote=s3_from_env())
         self.commercial = CommercialClient.from_settings(settings)
+        self.geocoder = build_geocoder(settings)
         self.net = "online" if not self.offline.pending_segments() else "offline"
         self._sessions: set[Session] = set()
         self._slock = threading.Lock()
@@ -270,7 +273,12 @@ class Engine:
                 "prob": round(r.lang_prob, 3), "text": r.text, "start": start, "end": end,
                 "clock": entry.clock(), "timecode": entry.timecode(), "stt_ms": r.elapsed_ms,
                 "session_id": sess.id, "user_id": sess.user_id}
-        sess.emit({"type": "source", **{k: v for k, v in base.items() if k != "user_id"}})
+        src_ev = {"type": "source", **{k: v for k, v in base.items() if k != "user_id"}}
+        if self.s.address_detect:
+            src_ev = annotate_payload(src_ev, geocoder=self.geocoder)
+            if src_ev.get("addresses"):
+                base["addresses"] = src_ev["addresses"]
+        sess.emit(src_ev)
 
         if self.net == "online" or not self.offline.pending_segments():
             try:
@@ -311,6 +319,8 @@ class Engine:
             self.history_for(uid).update_translation(base["id"], text, provider, mt=mt_ms)
         ev = {"type": "translation", **{k: v for k, v in base.items() if k != "user_id"},
               "translation": text, "provider": provider, "mt_ms": mt_ms, "deferred": deferred}
+        if self.s.address_detect:
+            ev = annotate_payload(ev, geocoder=self.geocoder)
         emit = sess.emit if sess else (lambda e: None)
         emit(ev)
         self.archive.archive({

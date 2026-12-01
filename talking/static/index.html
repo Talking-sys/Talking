@@ -45,6 +45,10 @@
         <input id="clientVad" type="checkbox" checked>
         <span>VAD на устройстве (Silero / Web Audio)</span>
       </label>
+      <label class="check">
+        <input id="addrDetect" type="checkbox" checked>
+        <span>Адреса в ленте (улица и дом → карты)</span>
+      </label>
       <p class="hint">Команда: «переведи на немецкий». Двусторонний режим включается сам, если собеседник говорит на языке перевода.</p>
     </section>
 
@@ -97,6 +101,7 @@
     <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · v{{VERSION}} · {{CONTACT}}
   </footer>
   <script src="/static/vad.js"></script>
+  <script src="/static/addresses.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/chat-edit.js"></script>
   <script src="/static/link-preview.js"></script>

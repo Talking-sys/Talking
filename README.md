@@ -73,6 +73,8 @@ Compose sets `DATABASE_URL` and `REDIS_URL`. The app still runs if those pings f
 | `COMMERCIAL_DEV_ENTITLEMENTS` / `COMMERCIAL_DEV_PREMIUM` | empty / off | Local premium stub (ignored in production) |
 | `CHAT_STT_PROVIDER` | `faster-whisper` | On-demand note STT. Cloud `openai-compatible` is off |
 | `VOICE_TRANSLATE_LIVE_PREMIUM` | `0` | `1` gates live hold-to-talk on the commercial licence hook; default free |
+| `ADDRESS_DETECT` | `1` | Highlight street+house in the speech feed. Local regex; no network |
+| `GEOCODE_PROVIDER` | `off` | `nominatim` looks up coordinates (optional, off). See `docs/GEO.md` |
 | `APP_SECRET_KEY` | auto file | HMAC for cookies and WS tokens (do not commit). Required in production |
 | `UNFURL_STUB` | `0` | `1` skips outbound HTTP (tests / demo cards) |
 | `UNFURL_RATE_PER_MIN` | `20` | Unfurl API rate limit per IP |
@@ -135,6 +137,7 @@ Never put real keys in source. Empty `SDK_API_KEYS` disables the SDK routes.
 - `docs/specs/OWNER_SPEC.md` — owner spec verbatim (human contribution)
 - `NOTICE.md` — licence caveats, **not legal advice**
 - `docs/GOOGLE_SCOPES.md` — Google OAuth checklist
+- `docs/GEO.md` — street addresses in the speech feed, optional Nominatim
 - `docs/SECURITY_AUDIT.md` — seven layers (skeleton)
 - `docs/CHAT_EDITING.md` — Telegram-like edits + merge notes for the notes PR
 - `docs/CHAT_NOTES.md` — voice notes / кружочки
