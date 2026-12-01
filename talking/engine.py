@@ -26,6 +26,8 @@ from .settings_store import SettingsStore, clamp_model, clamp_pause
 from .stt import FakeSTTEngine, STTEngine, STTUnavailable
 from .translate import TranslationUnavailable, Translator
 from .tts import TTSEngine
+from .ads.service import AdsError, AdsService
+from .ads.source import build_ad_source
 from .geo.annotate import annotate_payload
 from .geo.geocode import build_geocoder
 from .loyalty.ladder import LadderStore
@@ -171,6 +173,10 @@ class Engine:
         self.geocoder = build_geocoder(settings)
         self.usage = UsageLedger(d, secret=settings.log_salt or settings.secret_key)
         self.loyalty = LoyaltyService(self.usage, LadderStore(d), commercial=self.commercial)
+        self.ads = AdsService(
+            self.usage, build_ad_source(settings), commercial=self.commercial,
+            enabled=bool(settings.ads_enabled), interval_s=settings.ads_interval_s,
+        )
         self.net = "online" if not self.offline.pending_segments() else "offline"
         self._sessions: set[Session] = set()
         self._slock = threading.Lock()
@@ -238,6 +244,13 @@ class Engine:
             self.broadcast(self.status())
 
     def process_segment(self, sess: Session, audio: np.ndarray, start: float) -> dict | None:
+        if self.ads.enabled and self.ads.status(sess.user_id).get("due"):
+            try:
+                br = self.ads.start(sess.user_id)
+            except AdsError:
+                br = self.ads.status(sess.user_id).get("break")
+            sess.emit({"type": "ads_required", "break": br})
+            return {"ads": True}
         dur = len(audio) / self.s.sample_rate
         end = start + dur
         sess.emit({"type": "processing", "duration": round(dur, 2)})

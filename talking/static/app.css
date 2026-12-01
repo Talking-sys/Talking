@@ -64,6 +64,17 @@ select { background: #0e1628; color: var(--ink); border: 1px solid #2a3654; bord
 .addr-sheet-cancel {
   border: 0; background: transparent; color: var(--muted); padding: 10px; font: inherit; cursor: pointer;
 }
+.ad-break {
+  position: fixed; inset: 0; background: #020617f0; z-index: 50;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.ad-break[hidden] { display: none !important; }
+.ad-card { width: min(640px, 100%); display: grid; gap: 10px; }
+.ad-canvas, .ad-video { width: 100%; border-radius: 12px; background: #0e1628; }
+.ad-title { margin: 0; }
+.ad-clock { margin: 0; color: var(--muted); }
+.ad-skip { padding: 12px; border: 0; border-radius: 12px; background: var(--teal); color: #041018; font-weight: 700; }
+.ad-skip:disabled { opacity: .4; }
 .item.cmd { border: 1px solid var(--violet); }
 .empty { color: var(--muted); text-align: center; }
 footer { color: var(--muted); font-size: 12px; text-align: center; padding: 12px var(--pad) calc(16px + env(safe-area-inset-bottom)); }

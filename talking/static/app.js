@@ -137,6 +137,11 @@
       case "loyalty":
         showLoyalty(ev.granted || []);
         break;
+      case "ads_required":
+        if (state.running) stopMic();
+        if (window.TalkingAds) window.TalkingAds.show(ev.break);
+        toast("Реклама — перевод продолжится после роликов");
+        break;
       case "started":
         $("mic").setAttribute("aria-pressed", "true");
         $("mic").querySelector(".mic-label").textContent = "Стоп";

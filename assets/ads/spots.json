@@ -1,0 +1,22 @@
+{
+  "spots": [
+    {
+      "id": "spot-a",
+      "duration_s": 30,
+      "skip_after_s": 15,
+      "kind": "placeholder",
+      "title_en": "Test spot A",
+      "title_ru": "Тестовый ролик A",
+      "bg": "#2ad4c6"
+    },
+    {
+      "id": "spot-b",
+      "duration_s": 30,
+      "skip_after_s": 15,
+      "kind": "placeholder",
+      "title_en": "Test spot B",
+      "title_ru": "Тестовый ролик B",
+      "bg": "#8b5cf6"
+    }
+  ]
+}

@@ -236,6 +236,14 @@ class LiveTranslateSession:
         translation = ""
         provider = "none"
         mt_ms = 0
+        ads = getattr(self.engine, "ads", None)
+        if ads is not None and ads.enabled and not hyp.partial and ads.status(self.user_id).get("due"):
+            try:
+                br = ads.start(self.user_id)
+            except Exception:
+                br = ads.status(self.user_id).get("break")
+            self.emit({"type": "ads_required", "break": br})
+            return
         try:
             tr = self.engine.translator.translate(text, direction.src, direction.tgt)
             translation, provider, mt_ms = tr.text, tr.provider, tr.elapsed_ms
