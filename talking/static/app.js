@@ -25,6 +25,28 @@
     toast._t = setTimeout(() => { el.hidden = true; }, 2800);
   }
 
+  function loyaltyToastsOn() {
+    try { return localStorage.getItem("loyalty_toasts") === "1"; } catch (e) { return false; }
+  }
+
+  function showLoyalty(granted) {
+    if (!loyaltyToastsOn() || !granted || !granted.length) return;
+    const lang = (document.documentElement.lang || "ru").slice(0, 2);
+    const g = granted[0];
+    const title = lang === "en" ? (g.title_en || g.id) : (g.title_ru || g.id);
+    toast(title);
+  }
+
+  async function drainLoyaltyToasts() {
+    if (!loyaltyToastsOn()) return;
+    try {
+      const r = await fetch("/api/loyalty/me?toasts=1");
+      if (!r.ok) return;
+      const body = await r.json();
+      showLoyalty(body.toasts || []);
+    } catch (e) { /* ignore */ }
+  }
+
   function floatToPcm16(f32) {
     const out = new Int16Array(f32.length);
     for (let i = 0; i < f32.length; i++) {
@@ -111,6 +133,9 @@
         break;
       case "notice":
         toast(ev.text);
+        break;
+      case "loyalty":
+        showLoyalty(ev.granted || []);
         break;
       case "started":
         $("mic").setAttribute("aria-pressed", "true");
@@ -216,6 +241,15 @@
       addrBox.checked = window.TalkingAddresses.enabled();
       addrBox.addEventListener("change", () => window.TalkingAddresses.setEnabled(addrBox.checked));
     }
+    const loyBox = $("loyaltyToasts");
+    if (loyBox) {
+      loyBox.checked = loyaltyToastsOn();
+      loyBox.addEventListener("change", () => {
+        try { localStorage.setItem("loyalty_toasts", loyBox.checked ? "1" : "0"); } catch (e) { /* ignore */ }
+        if (loyBox.checked) drainLoyaltyToasts();
+      });
+    }
+    drainLoyaltyToasts();
     await connect();
   }
 
