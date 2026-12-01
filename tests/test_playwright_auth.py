@@ -77,7 +77,8 @@ def test_playwright_phone_signin_rate_limit_and_sessions(make_client):
             assert page.locator("#oauthGoogle").get_attribute("hidden") is not None
             assert page.locator("#oauthApple").get_attribute("hidden") is not None
             assert page.locator("#oauthEmail").get_attribute("hidden") is not None
-            assert page.locator("#oauthPasskey").get_attribute("hidden") is not None
+            # Passkey API is on in AUTH_MODE=accounts; the button unhides after /api/auth/config.
+            page.wait_for_selector("#oauthPasskey:not([hidden])")
             _select_us(page)
             with page.expect_response("**/api/auth/phone/start") as start_info:
                 page.click("#btnSendCode")
