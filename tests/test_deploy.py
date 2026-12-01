@@ -63,12 +63,12 @@ def test_production_example_lists_required_names():
 def test_gitignore_tracks_production_example():
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "!.env.production.example" in ignore
-    dry = subprocess.run(
-        ["git", "add", "-n", "--", ".env.production.example"],
+    listed = subprocess.run(
+        ["git", "ls-files", "--", ".env.production.example"],
         cwd=ROOT, capture_output=True, text=True, timeout=10,
     )
-    assert dry.returncode == 0, dry.stderr
-    assert "env.production.example" in dry.stdout + dry.stderr
+    assert listed.returncode == 0, listed.stderr
+    assert "env.production.example" in listed.stdout
 
 
 def test_ci_deploy_job_is_enabled_and_skips_without_secrets():
