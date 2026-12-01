@@ -18,6 +18,8 @@ RECOVERY_TTL_S = 0  # recovery codes do not expire; they are single-use
 PHONE_OTP_TTL_S = 10 * 60
 EMAIL_OTP_TTL_S = 10 * 60
 OAUTH_TTL_S = 10 * 60
+WEBAUTHN_CHALLENGE_TTL_S = 2 * 60
+WEBAUTHN_TIMEOUT_MS = 60_000
 WS_TOKEN_TTL_S = 60
 WS_TOKEN_TTL_LOCAL_S = 3600
 FRESH_AUTH_S = 10 * 60
@@ -58,6 +60,16 @@ def email_hash(secret: bytes, email: str) -> str:
 
 def email_subject(secret: bytes, email: str) -> str:
     return hmac.new(secret, f"email:{email}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def google_subject(secret: bytes, google_sub: str) -> str:
+    """Opaque identity subject. Never log google_sub in plaintext."""
+    return hmac.new(secret, f"google:{google_sub}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def passkey_subject(secret: bytes, credential_id: bytes) -> str:
+    """HMAC of the credential id for identities.subject (never store the raw id there)."""
+    return hmac.new(secret, b"passkey:" + credential_id, hashlib.sha256).hexdigest()
 
 
 def ip_hash(secret: bytes, ip: str) -> str:

@@ -40,7 +40,12 @@
         <h1 id="methodsTitle">Способы входа</h1>
         <p class="hint" id="methodsHint">Последний способ удалить нельзя.</p>
         <div id="methodList" class="list" data-testid="method-list"></div>
-        <button type="button" id="btnAddPhone" class="btn btn-primary">Добавить телефон</button>
+        <div class="btn-row two" id="addMethodRow">
+          <button type="button" id="btnAddPhone" class="btn btn-primary">Добавить телефон</button>
+          <button type="button" id="btnAddGoogle" class="btn" hidden>Добавить Google</button>
+          <button type="button" id="btnAddPasskey" class="btn" hidden>Добавить passkey</button>
+          <button type="button" id="btnAddApple" class="btn" hidden>Добавить Apple</button>
+        </div>
         <form id="linkPhoneForm" class="stack" hidden>
           <div class="phone-row">
             <label class="field">

@@ -1,4 +1,4 @@
-"""M10 auth core (stages 0–2 + phone + Sign in with Apple). Google/passkeys later."""
+"""M10 auth core (sessions, phone, email, Apple, Google OIDC, WebAuthn passkeys)."""
 from __future__ import annotations
 
 from .deps import UserContext, authenticate_websocket, local_user_id, resolve_user
