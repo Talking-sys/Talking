@@ -132,12 +132,41 @@ class Settings:
     apple_authorize_url: str = field(default_factory=lambda: _env("APPLE_AUTHORIZE_URL", ""))
     apple_token_url: str = field(default_factory=lambda: _env("APPLE_TOKEN_URL", ""))
     apple_jwks_url: str = field(default_factory=lambda: _env("APPLE_JWKS_URL", ""))
-    # Sign-in UI placeholders. Google/passkey backends are later stages.
-    # AUTH_APPLE / AUTH_EMAIL only show the buttons; the APIs are already wired.
+    # Sign-in UI. Google/passkey backends are wired; buttons still default off
+    # (AUTH_GOOGLE / AUTH_PASSKEY) unless the operator opts in. Google also
+    # stays off unless client IDs + HTTPS redirect URI are set.
     auth_google: bool = field(default_factory=lambda: _env_bool("AUTH_GOOGLE", False))
     auth_apple: bool = field(default_factory=lambda: _env_bool("AUTH_APPLE", False))
     auth_email: bool = field(default_factory=lambda: _env_bool("AUTH_EMAIL", False))
     auth_passkey: bool = field(default_factory=lambda: _env_bool("AUTH_PASSKEY", False))
+
+    # Google Sign-In (OIDC). Off unless at least one platform client ID and an
+    # HTTPS redirect URI are set. Separate client IDs per platform; never reuse.
+    # Empty GOOGLE_OAUTH_ENABLED = auto (on when configured). 0/false forces off.
+    google_oauth_enabled: str = field(default_factory=lambda: _env("GOOGLE_OAUTH_ENABLED", ""))
+    google_client_id_web: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID_WEB", ""))
+    google_client_id_android: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID_ANDROID", ""))
+    google_client_id_ios: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID_IOS", ""))
+    google_client_secret_web: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET_WEB", ""))
+    google_redirect_uri: str = field(default_factory=lambda: _env("GOOGLE_REDIRECT_URI", ""))
+    google_redirect_uri_web: str = field(default_factory=lambda: _env("GOOGLE_REDIRECT_URI_WEB", ""))
+    google_redirect_uri_android: str = field(default_factory=lambda: _env("GOOGLE_REDIRECT_URI_ANDROID", ""))
+    google_redirect_uri_ios: str = field(default_factory=lambda: _env("GOOGLE_REDIRECT_URI_IOS", ""))
+    google_auth_url: str = field(
+        default_factory=lambda: _env("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth")
+    )
+    google_token_url: str = field(
+        default_factory=lambda: _env("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token")
+    )
+    google_jwks_url: str = field(
+        default_factory=lambda: _env("GOOGLE_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")
+    )
+    google_issuer: str = field(
+        default_factory=lambda: _env("GOOGLE_ISSUER", "https://accounts.google.com")
+    )
+    # Optional consent-screen language hint (e.g. ru). Empty = Google's default
+    # (the signed-in Google account language). See docs/GOOGLE_SCOPES.md.
+    google_consent_hl: str = field(default_factory=lambda: _env("GOOGLE_CONSENT_HL", ""))
 
     s3_endpoint: str = field(default_factory=lambda: _env("S3_ENDPOINT", ""))
     s3_bucket: str = field(default_factory=lambda: _env("S3_BUCKET", ""))

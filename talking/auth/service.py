@@ -1,12 +1,15 @@
-"""Session, recovery, phone, email, and Apple auth operations."""
+"""Session, recovery, phone, email, Apple, Google, and passkey auth operations."""
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import secrets
 from datetime import timedelta
 from html import escape as html_escape
 from typing import Any
+
+from webauthn.helpers import bytes_to_base64url, generate_challenge
 
 from .apple import (
     AppleClient,
@@ -24,27 +27,57 @@ from .crypto import (
     OAUTH_TTL_S,
     PHONE_OTP_TTL_S,
     REFRESH_TTL_S,
+    WEBAUTHN_CHALLENGE_TTL_S,
     email_hash,
     email_subject,
     decrypt_pii,
     encrypt_pii,
+    google_subject,
     hash_token,
     ip_hash,
     new_id,
     new_magic_token,
     new_otp_code,
     new_refresh_token,
+    passkey_subject,
     phone_subject,
     user_log_id,
     utcnow,
 )
 from .email_util import EMAIL_CHALLENGE_KINDS
+from .google import (
+    GOOGLE_SCOPES,
+    PLATFORMS,
+    GoogleOidc,
+    GoogleOidcError,
+    is_https_redirect_uri,
+    new_oauth_token,
+    new_pkce_verifier,
+    pkce_s256_challenge,
+    unverified_nonce,
+)
 from .mail import MailProvider, MailSendResult
+from .passkey import (
+    KIND_AUTH,
+    KIND_REGISTER,
+    PASSKEY_PROVIDER,
+    PasskeyError,
+    authentication_options,
+    challenge_hash,
+    credential_id_from,
+    registration_options,
+    transports_from,
+    user_handle,
+    verify_authentication,
+    verify_registration,
+)
 from .providers import PhoneProvider, StartResult
 from .storage import AuthStorage
 from .types import (
     ChallengeRecord,
+    CredentialRecord,
     IdentityRecord,
+    OAuthStateRecord,
     SessionRecord,
     UserRecord,
 )
@@ -72,6 +105,7 @@ class AuthService:
         phone_provider: PhoneProvider | None = None,
         mail_provider: MailProvider | None = None,
         apple: AppleClient | None = None,
+        google: GoogleOidc | None = None,
         sign_fn=None,
         allow_debug_otp: bool = False,
         app_name: str = "Talking",
@@ -83,6 +117,7 @@ class AuthService:
         self.phone_provider = phone_provider
         self.mail_provider = mail_provider
         self.apple = apple
+        self.google = google
         self.sign = sign_fn
         self.allow_debug_otp = allow_debug_otp
         self.app_name = app_name or "Talking"
@@ -252,10 +287,22 @@ class AuthService:
 
     async def public_methods(self, user_id: str) -> list[dict]:
         rows = await self.store.list_identities(user_id)
-        return [
-            {"id": i.id, "provider": i.provider, "created_at": i.created_at.isoformat()}
-            for i in rows
-        ]
+        creds = {c.identity_id: c for c in await self.store.list_credentials(user_id)}
+        out = []
+        for ident in rows:
+            item = {
+                "id": ident.id,
+                "provider": ident.provider,
+                "created_at": ident.created_at.isoformat(),
+            }
+            cred = creds.get(ident.id)
+            if cred is not None:
+                if cred.device_label:
+                    item["label"] = cred.device_label
+                if cred.cloned_at is not None:
+                    item["cloned"] = True
+            out.append(item)
+        return out
 
     # --- phone ---
 
@@ -611,6 +658,8 @@ class AuthService:
         methods = await self.store.list_identities(user_id)
         if len(methods) <= 1:
             raise AuthError(400, "last_method")
+        if ident.provider == PASSKEY_PROVIDER:
+            await self.store.delete_credential_by_identity(ident_id)
         await self.store.delete_identity(ident_id)
         await self._event("method_unlink", user_id=user_id, provider=ident.provider)
 
@@ -892,4 +941,458 @@ class AuthService:
         await self.store.create_identity(ident)
         await self._event("email_link", user_id=user.id, ip=ip)
         return {"ok": True, "linked": True, "method": {"id": ident.id, "provider": "email"}}
+
+    # --- Google OIDC ---
+
+    def google_enabled(self) -> bool:
+        return self.google is not None and self.google.enabled()
+
+    def google_status(self, *, accounts: bool) -> dict:
+        if not accounts or self.google is None:
+            return {
+                "enabled": False,
+                "platforms": {p: False for p in PLATFORMS},
+                "scopes": list(GOOGLE_SCOPES),
+            }
+        return self.google.public_status()
+
+    def _google_ready(self, platform: str | None = None) -> GoogleOidc:
+        if self.google is None or not self.google.enabled():
+            raise AuthError(503, "google_unconfigured")
+        if platform is not None and not self.google.platform_ready(platform):
+            raise AuthError(400, "unsupported_platform")
+        return self.google
+
+    async def start_google(
+        self,
+        *,
+        platform: str = "web",
+        intent: str = "login",
+        confirm: bool = False,
+        user_id: str | None = None,
+        session: SessionRecord | None = None,
+        ip: str | None = None,
+    ) -> dict:
+        platform = (platform or "web").strip().lower()
+        intent = (intent or "login").strip().lower()
+        if platform not in PLATFORMS:
+            raise AuthError(400, "unsupported_platform")
+        if intent not in ("login", "link"):
+            raise AuthError(400, "invalid_intent")
+        oidc = self._google_ready(platform)
+        if intent == "link":
+            if not user_id or session is None:
+                raise AuthError(401, "not signed in")
+            if not confirm:
+                raise AuthError(400, "confirm_required")
+            if not self.session_is_fresh(session):
+                raise AuthError(403, "fresh_session_required")
+        else:
+            user_id = None
+        redirect_uri = oidc.redirect_uri(platform)
+        if not is_https_redirect_uri(redirect_uri):
+            raise AuthError(503, "google_unconfigured")
+        client_id = oidc.client_id(platform)
+        verifier = new_pkce_verifier()
+        enc = encrypt_pii(self.enc_key, verifier)
+        if not enc:
+            raise AuthError(503, "google_unconfigured")
+        state = new_oauth_token()
+        nonce = new_oauth_token()
+        rec = OAuthStateRecord(
+            id=new_id(),
+            state_hash=hash_token(state),
+            nonce_hash=hash_token(nonce),
+            code_verifier_enc=enc,
+            platform=platform,
+            intent=intent,
+            redirect_uri=redirect_uri,
+            client_id=client_id,
+            expires_at=utcnow() + timedelta(seconds=OAUTH_TTL_S),
+            ip_hash=ip_hash(self.log_salt, ip) if ip else None,
+            user_id=user_id,
+        )
+        await self.store.create_oauth_state(rec)
+        url = oidc.authorization_url(
+            client_id=client_id, redirect_uri=redirect_uri,
+            state=state, nonce=nonce, challenge=pkce_s256_challenge(verifier),
+        )
+        await self._event("google_start", user_id=user_id, ip=ip, platform=platform, intent=intent)
+        return {
+            "ok": True,
+            "authorization_url": url,
+            "expires_in": OAUTH_TTL_S,
+            "platform": platform,
+            "intent": intent,
+        }
+
+    async def _load_google_state(self, state: str) -> OAuthStateRecord:
+        raw = (state or "").strip()
+        if not raw:
+            raise AuthError(400, "invalid_state")
+        rec = await self.store.get_oauth_state_by_hash(hash_token(raw))
+        if rec is None or rec.consumed_at is not None:
+            raise AuthError(401, "invalid_state")
+        if rec.expires_at < utcnow():
+            rec.consumed_at = utcnow()
+            await self.store.save_oauth_state(rec)
+            raise AuthError(401, "state_expired")
+        rec.consumed_at = utcnow()
+        await self.store.save_oauth_state(rec)
+        return rec
+
+    def _google_identity_fields(self, claims: dict) -> tuple[str, str | None, str | None, bool]:
+        sub = str(claims.get("sub") or "")
+        subject = google_subject(self.log_salt, sub)
+        email = claims.get("email")
+        ev = claims.get("email_verified")
+        verified = ev is True or ev == "true"
+        email_h = None
+        email_e = None
+        if isinstance(email, str) and email.strip() and verified:
+            email_h = email_hash(self.log_salt, email)
+            email_e = encrypt_pii(self.enc_key, email.strip().lower())
+        return subject, email_h, email_e, verified
+
+    async def finish_google(
+        self,
+        *,
+        code: str,
+        state: str,
+        error: str = "",
+        ip: str | None = None,
+        user_agent: str | None = None,
+        current_user_id: str | None = None,
+    ) -> dict:
+        oidc = self._google_ready()
+        if error:
+            try:
+                await self._load_google_state(state)
+            except AuthError:
+                pass
+            raise AuthError(401, "oauth_denied")
+        code = (code or "").strip()
+        if not code:
+            raise AuthError(400, "code_required")
+        rec = await self._load_google_state(state)
+        if not oidc.platform_ready(rec.platform):
+            raise AuthError(503, "google_unconfigured")
+        verifier = decrypt_pii(self.enc_key, rec.code_verifier_enc)
+        if not verifier:
+            raise AuthError(401, "invalid_state")
+        try:
+            token_body = await oidc.exchange_code(
+                code=code,
+                code_verifier=verifier,
+                redirect_uri=rec.redirect_uri,
+                client_id=rec.client_id,
+                client_secret=oidc.client_secret(rec.platform),
+            )
+        except GoogleOidcError as e:
+            raise AuthError(401 if e.code != "google_unavailable" else 503, e.code)
+        id_token = str(token_body.get("id_token") or "")
+        nonce = unverified_nonce(id_token)
+        if not nonce or not hmac.compare_digest(hash_token(nonce), rec.nonce_hash):
+            raise AuthError(401, "nonce_mismatch")
+        try:
+            claims = await oidc.verify_id_token(id_token, audience=rec.client_id, nonce=nonce)
+        except GoogleOidcError as e:
+            raise AuthError(401 if e.code != "google_unavailable" else 503, e.code)
+        subject, email_h, email_e, email_verified = self._google_identity_fields(claims)
+        existing = await self.store.get_identity("google", subject)
+        if rec.intent == "link":
+            return await self._link_google(
+                rec, existing, subject, email_h, email_e, email_verified,
+                current_user_id=current_user_id, ip=ip,
+            )
+        created = False
+        if existing is None:
+            # Never look up by email — matching emails do not merge accounts.
+            user = UserRecord(id=new_id())
+            await self.store.create_user(user)
+            ident = IdentityRecord(
+                id=new_id(), user_id=user.id, provider="google", subject=subject,
+                email_hash=email_h, email_enc=email_e, email_verified=email_verified,
+            )
+            await self.store.create_identity(ident)
+            created = True
+        else:
+            user = await self.store.get_user(existing.user_id)
+            if user is None or user.status != "active":
+                raise AuthError(401, "invalid_id_token")
+        sess, refresh = await self.issue_session(user.id, ip=ip, user_agent=user_agent)
+        await self._event("google_login", user_id=user.id, ip=ip, created=int(created), platform=rec.platform)
+        return {
+            "user": self.public_user(user),
+            "session": sess,
+            "refresh": refresh,
+            "created": created,
+        }
+
+    async def _link_google(
+        self,
+        rec: OAuthStateRecord,
+        existing: IdentityRecord | None,
+        subject: str,
+        email_h: str | None,
+        email_e: str | None,
+        email_verified: bool,
+        *,
+        current_user_id: str | None,
+        ip: str | None,
+    ) -> dict:
+        if not rec.user_id:
+            raise AuthError(401, "not signed in")
+        if not current_user_id or current_user_id != rec.user_id:
+            raise AuthError(401, "not signed in")
+        user = await self.store.get_user(rec.user_id)
+        if user is None or user.status != "active":
+            raise AuthError(401, "not signed in")
+        if existing is not None:
+            if existing.user_id == user.id:
+                return {"ok": True, "linked": True, "already": True}
+            raise AuthError(409, "google_taken")
+        ident = IdentityRecord(
+            id=new_id(), user_id=user.id, provider="google", subject=subject,
+            email_hash=email_h, email_enc=email_e, email_verified=email_verified,
+        )
+        await self.store.create_identity(ident)
+        await self._event("google_link", user_id=user.id, ip=ip, platform=rec.platform)
+        return {"ok": True, "linked": True, "method": {"id": ident.id, "provider": "google"}}
+
+    # --- passkeys / WebAuthn ---
+
+    async def _store_webauthn_challenge(
+        self,
+        *,
+        kind: str,
+        challenge: bytes,
+        ip: str | None,
+        user_id: str | None,
+        origin: str,
+    ) -> ChallengeRecord:
+        ch = ChallengeRecord(
+            id=new_id(),
+            kind=kind,
+            subject_hash=hash_token(f"{kind}:{origin}:{user_id or ''}"),
+            channel="webauthn",
+            provider=PASSKEY_PROVIDER,
+            provider_ref=bytes_to_base64url(challenge),
+            code_hash=challenge_hash(challenge),
+            expires_at=utcnow() + timedelta(seconds=WEBAUTHN_CHALLENGE_TTL_S),
+            ip_hash=ip_hash(self.log_salt, ip) if ip else None,
+            user_id=user_id,
+            max_attempts=5,
+        )
+        await self.store.create_challenge(ch)
+        return ch
+
+    async def _load_webauthn_challenge(self, challenge_id: str, kind: str) -> tuple[ChallengeRecord, bytes]:
+        from webauthn.helpers import base64url_to_bytes
+        ch = await self.store.get_challenge(challenge_id)
+        if ch is None or ch.kind != kind:
+            raise AuthError(400, "invalid_challenge")
+        if ch.consumed_at is not None:
+            raise AuthError(400, "invalid_challenge")
+        if ch.expires_at < utcnow():
+            raise AuthError(400, "challenge_expired")
+        if ch.attempts >= ch.max_attempts:
+            raise AuthError(429, "attempts_exhausted")
+        try:
+            challenge = base64url_to_bytes(ch.provider_ref or "")
+        except Exception:
+            raise AuthError(400, "invalid_challenge")
+        if not challenge or challenge_hash(challenge) != (ch.code_hash or ""):
+            raise AuthError(400, "invalid_challenge")
+        return ch, challenge
+
+    async def _touch_challenge(self, ch: ChallengeRecord, *, consume: bool) -> None:
+        ch.attempts += 1
+        if consume:
+            ch.consumed_at = utcnow()
+        await self.store.save_challenge(ch)
+
+    async def passkey_register_options(
+        self,
+        user: UserRecord,
+        session: SessionRecord,
+        *,
+        rp_id: str,
+        rp_name: str,
+        origin: str,
+        ip: str | None = None,
+    ) -> dict:
+        if not self.session_is_fresh(session):
+            raise AuthError(403, "fresh_session_required")
+        existing = await self.store.list_credentials(user.id)
+        challenge = generate_challenge()
+        ch = await self._store_webauthn_challenge(
+            kind=KIND_REGISTER, challenge=challenge, ip=ip, user_id=user.id, origin=origin,
+        )
+        public_key = registration_options(
+            rp_id=rp_id,
+            rp_name=rp_name,
+            user_id=user.id,
+            user_name=user.nickname or "talking-user",
+            existing=existing,
+            challenge=challenge,
+        )
+        await self._event("passkey_register_start", user_id=user.id, ip=ip)
+        return {
+            "challenge_id": ch.id,
+            "expires_in": WEBAUTHN_CHALLENGE_TTL_S,
+            "publicKey": public_key,
+        }
+
+    async def passkey_register(
+        self,
+        user: UserRecord,
+        session: SessionRecord,
+        *,
+        challenge_id: str,
+        credential: dict,
+        rp_id: str,
+        origin: str,
+        ip: str | None = None,
+        user_agent: str | None = None,
+    ) -> dict:
+        if not self.session_is_fresh(session):
+            raise AuthError(403, "fresh_session_required")
+        if not isinstance(credential, dict):
+            raise AuthError(400, "invalid_passkey")
+        ch, challenge = await self._load_webauthn_challenge(challenge_id, KIND_REGISTER)
+        if ch.user_id != user.id:
+            raise AuthError(400, "invalid_challenge")
+        try:
+            verification = verify_registration(
+                credential, challenge=challenge, rp_id=rp_id, origin=origin,
+            )
+        except PasskeyError as exc:
+            await self._touch_challenge(ch, consume=ch.attempts + 1 >= ch.max_attempts)
+            raise AuthError(401, exc.code)
+        cred_id = verification.credential_id
+        taken = await self.store.get_credential_by_credential_id(cred_id)
+        if taken is not None:
+            await self._touch_challenge(ch, consume=True)
+            raise AuthError(409, "passkey_taken")
+        ident = IdentityRecord(
+            id=new_id(), user_id=user.id, provider=PASSKEY_PROVIDER,
+            subject=passkey_subject(self.log_salt, cred_id),
+        )
+        rec = CredentialRecord(
+            id=new_id(), user_id=user.id, identity_id=ident.id,
+            credential_id=cred_id, public_key=verification.credential_public_key,
+            sign_count=int(verification.sign_count or 0),
+            transports=transports_from(credential),
+            aaguid=(verification.aaguid or None),
+            backup_eligible=bool(getattr(verification, "credential_backed_up", False)),
+            backup_state=bool(getattr(verification, "credential_backed_up", False)),
+            device_label=self._device(user_agent),
+        )
+        try:
+            await self.store.create_identity(ident)
+            await self.store.create_credential(rec)
+        except ValueError:
+            await self.store.delete_identity(ident.id)
+            await self._touch_challenge(ch, consume=True)
+            raise AuthError(409, "passkey_taken")
+        await self._touch_challenge(ch, consume=True)
+        await self._event("passkey_register", user_id=user.id, ip=ip)
+        log.info("passkey registered user=%s", self.uid_log(user.id))
+        return {
+            "ok": True,
+            "method": {
+                "id": ident.id,
+                "provider": PASSKEY_PROVIDER,
+                "created_at": ident.created_at.isoformat(),
+                **({"label": rec.device_label} if rec.device_label else {}),
+            },
+        }
+
+    async def passkey_authenticate_options(
+        self, *, rp_id: str, origin: str, ip: str | None = None,
+    ) -> dict:
+        challenge = generate_challenge()
+        ch = await self._store_webauthn_challenge(
+            kind=KIND_AUTH, challenge=challenge, ip=ip, user_id=None, origin=origin,
+        )
+        return {
+            "challenge_id": ch.id,
+            "expires_in": WEBAUTHN_CHALLENGE_TTL_S,
+            "publicKey": authentication_options(rp_id=rp_id, challenge=challenge),
+        }
+
+    async def passkey_authenticate(
+        self,
+        *,
+        challenge_id: str,
+        credential: dict,
+        rp_id: str,
+        origin: str,
+        ip: str | None = None,
+        user_agent: str | None = None,
+    ) -> dict:
+        if not isinstance(credential, dict):
+            raise AuthError(400, "invalid_passkey")
+        ch, challenge = await self._load_webauthn_challenge(challenge_id, KIND_AUTH)
+        cred_id = credential_id_from(credential)
+        if cred_id is None:
+            await self._touch_challenge(ch, consume=ch.attempts + 1 >= ch.max_attempts)
+            raise AuthError(401, "invalid_passkey")
+        rec = await self.store.get_credential_by_credential_id(cred_id)
+        if rec is None:
+            await self._touch_challenge(ch, consume=ch.attempts + 1 >= ch.max_attempts)
+            raise AuthError(401, "invalid_passkey")
+        if rec.cloned_at is not None:
+            await self._touch_challenge(ch, consume=True)
+            raise AuthError(401, "cloned_credential")
+        try:
+            verification = verify_authentication(
+                credential,
+                challenge=challenge,
+                rp_id=rp_id,
+                origin=origin,
+                public_key=rec.public_key,
+                sign_count=rec.sign_count,
+            )
+        except PasskeyError as exc:
+            consume = exc.cloned or ch.attempts + 1 >= ch.max_attempts
+            if exc.cloned:
+                rec.cloned_at = utcnow()
+                await self.store.save_credential(rec)
+                await self._event("passkey_clone", user_id=rec.user_id, ip=ip)
+                log.info("passkey clone user=%s", self.uid_log(rec.user_id))
+            await self._touch_challenge(ch, consume=consume)
+            raise AuthError(401, exc.code)
+        new_count = int(verification.new_sign_count or 0)
+        if (new_count > 0 or rec.sign_count > 0) and new_count <= rec.sign_count:
+            rec.cloned_at = utcnow()
+            await self.store.save_credential(rec)
+            await self._touch_challenge(ch, consume=True)
+            await self._event("passkey_clone", user_id=rec.user_id, ip=ip)
+            log.info("passkey clone user=%s", self.uid_log(rec.user_id))
+            raise AuthError(401, "cloned_credential")
+        handle = credential.get("response", {}).get("userHandle") if isinstance(credential.get("response"), dict) else None
+        if handle:
+            from webauthn.helpers import base64url_to_bytes
+            try:
+                raw_handle = base64url_to_bytes(handle) if isinstance(handle, str) else b""
+            except Exception:
+                raw_handle = b""
+            if raw_handle and raw_handle != user_handle(rec.user_id):
+                await self._touch_challenge(ch, consume=ch.attempts + 1 >= ch.max_attempts)
+                raise AuthError(401, "invalid_passkey")
+        user = await self.store.get_user(rec.user_id)
+        if user is None or user.status != "active":
+            await self._touch_challenge(ch, consume=True)
+            raise AuthError(401, "invalid_passkey")
+        rec.sign_count = new_count
+        rec.last_used_at = utcnow()
+        rec.backup_state = bool(getattr(verification, "credential_backed_up", rec.backup_state))
+        await self.store.save_credential(rec)
+        await self._touch_challenge(ch, consume=True)
+        sess, refresh = await self.issue_session(user.id, ip=ip, user_agent=user_agent)
+        await self._event("passkey_authenticate", user_id=user.id, ip=ip)
+        log.info("passkey sign-in user=%s", self.uid_log(user.id))
+        return {"user": self.public_user(user), "session": sess, "refresh": refresh}
 

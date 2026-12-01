@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -24,8 +24,10 @@ from .crypto import (
 )
 from .deps import AuthMiddleware, read_refresh_cookie, require_user
 from .email_util import EmailError, normalize_email_channel, parse_email
+from .google import GoogleOidc, validate_google_settings
 from .logfilter import install_auth_log_filter
 from .mail import build_mail_provider, mail_provider_name, smtp_configured
+from .passkey import PasskeyError, rp_from_settings
 from .phone_util import PhoneError, country_allowed, normalize_phone_channel, parse_e164
 from .providers import build_phone_provider, sms_provider_name, twilio_configured
 from .rate_limit import AuthRateLimiter
@@ -79,6 +81,7 @@ def validate_auth_settings(settings) -> None:
                 "SMTP_HOST and SMTP_FROM are required when APP_ENV=production"
             )
     validate_apple_settings(settings)
+    validate_google_settings(settings)
 
 
 def _https_request(request: Request) -> bool:
@@ -143,6 +146,7 @@ def build_auth_stack(settings, secret: bytes):
         phone_provider=build_phone_provider(settings),
         mail_provider=build_mail_provider(settings),
         apple=build_apple_client(settings),
+        google=GoogleOidc(settings),
         sign_fn=sign, allow_debug_otp=allow_debug,
         app_name=getattr(settings, "app_name", None) or "Talking",
     )
@@ -172,16 +176,21 @@ def public_auth_config(settings, svc=None) -> dict:
     phone_on = True
     if svc is not None and getattr(svc, "phone_provider", None) is None:
         phone_on = False
+    accounts = (settings.auth_mode or "local").strip().lower() == "accounts"
+    google_on = bool(getattr(settings, "auth_google", False))
+    if svc is not None and getattr(svc, "google_enabled", None):
+        google_on = google_on or bool(svc.google_enabled())
+    passkey_on = bool(getattr(settings, "auth_passkey", False)) or accounts
     return {
         "auth_mode": (settings.auth_mode or "local").strip().lower(),
         "methods": {
             "anonymous": False,
             "recovery": True,
             "phone": phone_on,
-            "google": bool(getattr(settings, "auth_google", False)),
+            "google": google_on,
             "apple": bool(getattr(settings, "auth_apple", False)),
             "email": bool(getattr(settings, "auth_email", False)),
-            "passkey": bool(getattr(settings, "auth_passkey", False)),
+            "passkey": passkey_on and accounts,
         },
         "default_region": (settings.sms_default_region or "").strip().upper(),
         "country_allowlist": allow,
@@ -497,16 +506,155 @@ def register_auth(app: FastAPI) -> None:
 
     @app.get("/api/auth/providers")
     async def auth_providers():
+        accounts = (s.auth_mode or "local").strip().lower() == "accounts"
         return {
             "providers": {
                 "anonymous": False,
                 "phone": True,
                 "apple": svc.apple_enabled(),
-                "google": False,
+                "google": bool(accounts and svc.google_enabled()),
                 "email": True,
-                "passkey": False,
+                "passkey": accounts,
             }
         }
+
+    @app.get("/api/auth/google")
+    async def google_status():
+        accounts = (s.auth_mode or "local").strip().lower() == "accounts"
+        return svc.google_status(accounts=accounts)
+
+    @app.post("/api/auth/google/start")
+    async def google_start(request: Request):
+        if (s.auth_mode or "local").strip().lower() != "accounts":
+            raise HTTPException(400, "accounts_only")
+        data = await _json(request)
+        ip = client_ip(request)
+        if not limiter.allow(f"auth:google:start:{ip}", 10, 3600):
+            raise HTTPException(429, "rate limit")
+        uid = getattr(request.state, "user", None)
+        try:
+            return await svc.start_google(
+                platform=str(data.get("platform") or "web"),
+                intent=str(data.get("intent") or "login"),
+                confirm=data.get("confirm") is True,
+                user_id=(uid.id if uid and uid.authenticated else None),
+                session=(uid.session if uid and uid.authenticated else None),
+                ip=ip,
+            )
+        except AuthError as e:
+            raise _err(e)
+
+    @app.api_route("/api/auth/google/callback", methods=["GET", "POST"])
+    async def google_callback(request: Request):
+        if (s.auth_mode or "local").strip().lower() != "accounts":
+            if _google_wants_json(request) or request.method == "POST":
+                raise HTTPException(400, "accounts_only")
+            return _google_result(request, error="accounts_only", status=400)
+        if request.method == "POST":
+            data = await _json(request)
+            code = str(data.get("code") or "")
+            state = str(data.get("state") or "")
+            error = str(data.get("error") or "")
+        else:
+            code = str(request.query_params.get("code") or "")
+            state = str(request.query_params.get("state") or "")
+            error = str(request.query_params.get("error") or "")
+        ip = client_ip(request)
+        if not limiter.allow(f"auth:google:cb:{ip}", 20, 3600):
+            return _google_result(request, error="rate limit", status=429)
+        uid = getattr(request.state, "user", None)
+        try:
+            out = await svc.finish_google(
+                code=code, state=state, error=error, ip=ip,
+                user_agent=request.headers.get("user-agent"),
+                current_user_id=(uid.id if uid and uid.authenticated else None),
+            )
+        except AuthError as e:
+            return _google_result(request, error=e.code, status=e.status)
+        return _google_result(request, body=out)
+
+    @app.post("/api/auth/passkey/register/options")
+    async def passkey_register_options(request: Request):
+        user = require_user(request)
+        if user.auth_mode == "local":
+            raise HTTPException(400, "accounts_only")
+        if user.user is None or user.session is None:
+            raise HTTPException(401, "not signed in")
+        ip = client_ip(request)
+        if not limiter.allow(f"auth:passkey:reg:{user.id}", 10, 3600):
+            raise HTTPException(429, "rate limit")
+        try:
+            rp_id, origin = rp_from_settings(s, request)
+            return await svc.passkey_register_options(
+                user.user, user.session, rp_id=rp_id, rp_name=s.app_name,
+                origin=origin, ip=ip,
+            )
+        except PasskeyError as e:
+            raise HTTPException(400, e.code)
+        except AuthError as e:
+            raise _err(e)
+
+    @app.post("/api/auth/passkey/register")
+    async def passkey_register(request: Request):
+        user = require_user(request)
+        if user.auth_mode == "local":
+            raise HTTPException(400, "accounts_only")
+        if user.user is None or user.session is None:
+            raise HTTPException(401, "not signed in")
+        ip = client_ip(request)
+        if not limiter.allow(f"auth:passkey:regfin:{user.id}", 10, 3600):
+            raise HTTPException(429, "rate limit")
+        data = await _json(request)
+        try:
+            rp_id, origin = rp_from_settings(s, request)
+            return await svc.passkey_register(
+                user.user, user.session,
+                challenge_id=str(data.get("challenge_id") or ""),
+                credential=data.get("credential") if isinstance(data.get("credential"), dict) else {},
+                rp_id=rp_id, origin=origin, ip=ip,
+                user_agent=request.headers.get("user-agent"),
+            )
+        except PasskeyError as e:
+            raise HTTPException(400, e.code)
+        except AuthError as e:
+            raise _err(e)
+
+    @app.post("/api/auth/passkey/authenticate/options")
+    async def passkey_authenticate_options(request: Request):
+        if (s.auth_mode or "local").strip().lower() != "accounts":
+            raise HTTPException(400, "accounts_only")
+        ip = client_ip(request)
+        if not limiter.allow(f"auth:passkey:auth:{ip}", 20, 3600):
+            raise HTTPException(429, "rate limit")
+        try:
+            rp_id, origin = rp_from_settings(s, request)
+            return await svc.passkey_authenticate_options(rp_id=rp_id, origin=origin, ip=ip)
+        except PasskeyError as e:
+            raise HTTPException(400, e.code)
+        except AuthError as e:
+            raise _err(e)
+
+    @app.post("/api/auth/passkey/authenticate")
+    async def passkey_authenticate(request: Request):
+        if (s.auth_mode or "local").strip().lower() != "accounts":
+            raise HTTPException(400, "accounts_only")
+        ip = client_ip(request)
+        if not limiter.allow(f"auth:passkey:authfin:{ip}", 20, 3600):
+            raise HTTPException(429, "rate limit")
+        data = await _json(request)
+        try:
+            rp_id, origin = rp_from_settings(s, request)
+            out = await svc.passkey_authenticate(
+                challenge_id=str(data.get("challenge_id") or ""),
+                credential=data.get("credential") if isinstance(data.get("credential"), dict) else {},
+                rp_id=rp_id, origin=origin, ip=ip,
+                user_agent=request.headers.get("user-agent"),
+            )
+        except PasskeyError as e:
+            raise HTTPException(400, e.code)
+        except AuthError as e:
+            raise _err(e)
+        return attach_session_response(request, out)
 
     @app.api_route("/api/auth/apple/start", methods=["GET", "POST"])
     async def apple_start(request: Request):
@@ -605,6 +753,45 @@ def _wants_json(request: Request) -> bool:
     if "application/json" in accept:
         return True
     return request.query_params.get("format") == "json"
+
+
+def _google_wants_json(request: Request) -> bool:
+    if request.method == "POST":
+        return True
+    return _wants_json(request)
+
+
+def _google_landing(request: Request, *, ok: bool, reason: str = "") -> str:
+    settings = request.app.state.settings
+    base = (getattr(settings, "public_origin", "") or "").strip().rstrip("/")
+    if not base:
+        base = str(request.base_url).rstrip("/")
+    if ok:
+        return f"{base}/account?auth=ok"
+    safe = quote(reason or "error", safe="")
+    return f"{base}/signin?auth=error&reason={safe}"
+
+
+def _google_result(request: Request, body: dict | None = None, error: str | None = None, status: int = 200):
+    """JSON for API/native clients; cookie-setting redirect for the browser callback."""
+    json_ok = _google_wants_json(request)
+    if error:
+        if json_ok:
+            return JSONResponse({"detail": error}, status_code=status)
+        return RedirectResponse(_google_landing(request, ok=False, reason=error), status_code=303)
+    assert body is not None
+    if json_ok:
+        if "session" in body:
+            return attach_session_response(request, body, 201 if body.get("created") else 200)
+        return JSONResponse(body, status_code=status)
+    dest = _google_landing(request, ok=True)
+    resp = RedirectResponse(dest, status_code=303)
+    if "session" in body:
+        svc: AuthService = request.app.state.auth
+        sess = body["session"]
+        refresh = body["refresh"]
+        set_session_cookies(resp, request, svc.access_token(sess), refresh)
+    return resp
 
 
 def _apple_return_url(request: Request, status: str, error: str | None = None) -> str:

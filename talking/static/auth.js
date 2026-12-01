@@ -57,6 +57,9 @@
       currentDevice: "Это устройство",
       unknownDevice: "Неизвестное устройство",
       addPhone: "Добавить телефон",
+      addGoogle: "Добавить Google",
+      addPasskey: "Добавить passkey",
+      addApple: "Добавить Apple",
       link: "Привязать",
       cancel: "Отмена",
       remove: "Удалить",
@@ -72,7 +75,15 @@
       phoneRequired: "Введите номер телефона.",
       countryBlocked: "Эта страна не поддерживается.",
       phoneTaken: "Этот номер уже привязан к другому аккаунту.",
-      freshSession: "Чтобы добавить телефон, войдите заново.",
+      googleTaken: "Этот Google-аккаунт уже привязан к другому пользователю.",
+      emailTaken: "Эта почта уже привязана к другому аккаунту.",
+      appleTaken: "Этот Apple ID уже привязан к другому аккаунту.",
+      passkeyTaken: "Этот passkey уже используется.",
+      clonedCredential: "Этот passkey помечен как клон. Добавьте новый.",
+      passkeyUnsupported: "Этот браузер не поддерживает passkeys.",
+      googleUnconfigured: "Google-вход сейчас недоступен.",
+      confirmRequired: "Подтвердите привязку Google.",
+      freshSession: "Чтобы добавить способ входа, войдите заново.",
       smsUnconfigured: "SMS сейчас недоступен.",
       sessionExpired: "Сессия истекла. Войдите снова.",
       notSignedIn: "Нужно войти.",
@@ -86,7 +97,7 @@
       logoutAllConfirm: "Выйти на всех устройствах?",
       removeConfirm: "Удалить этот способ входа?",
       signedOut: "Вы вышли.",
-      linked: "Телефон привязан.",
+      linked: "Способ входа привязан.",
       home: "Переводчик",
       chat: "Чат",
       voice: "Голос",
@@ -144,6 +155,9 @@
       currentDevice: "This device",
       unknownDevice: "Unknown device",
       addPhone: "Add phone",
+      addGoogle: "Add Google",
+      addPasskey: "Add passkey",
+      addApple: "Add Apple",
       link: "Link",
       cancel: "Cancel",
       remove: "Remove",
@@ -159,7 +173,15 @@
       phoneRequired: "Enter a phone number.",
       countryBlocked: "This country is not supported.",
       phoneTaken: "This number already belongs to another account.",
-      freshSession: "Sign in again to add a phone number.",
+      googleTaken: "This Google account already belongs to another user.",
+      emailTaken: "This email already belongs to another account.",
+      appleTaken: "This Apple ID already belongs to another account.",
+      passkeyTaken: "This passkey is already in use.",
+      clonedCredential: "This passkey was marked as cloned. Add a new one.",
+      passkeyUnsupported: "This browser does not support passkeys.",
+      googleUnconfigured: "Google sign-in is not configured.",
+      confirmRequired: "Confirm linking Google.",
+      freshSession: "Sign in again to add a sign-in method.",
       smsUnconfigured: "SMS is not available right now.",
       sessionExpired: "Your session expired. Sign in again.",
       notSignedIn: "Please sign in.",
@@ -173,7 +195,7 @@
       logoutAllConfirm: "Sign out on every device?",
       removeConfirm: "Remove this sign-in method?",
       signedOut: "Signed out.",
-      linked: "Phone number linked.",
+      linked: "Sign-in method linked.",
       home: "Translator",
       chat: "Chat",
       voice: "Voice",
@@ -252,6 +274,15 @@
     phone_required: "phoneRequired",
     country_not_allowed: "countryBlocked",
     phone_taken: "phoneTaken",
+    google_taken: "googleTaken",
+    email_taken: "emailTaken",
+    apple_taken: "appleTaken",
+    passkey_taken: "passkeyTaken",
+    cloned_credential: "clonedCredential",
+    passkey_unsupported: "passkeyUnsupported",
+    google_unconfigured: "googleUnconfigured",
+    confirm_required: "confirmRequired",
+    invalid_passkey: "error",
     last_method: "lastMethod",
     fresh_session_required: "freshSession",
     sms_unconfigured: "smsUnconfigured",
@@ -422,8 +453,71 @@
     }
   }
 
-  function createClient() {
+  function b64urlToBuf(s) {
+    const pad = "=".repeat((4 - (s.length % 4)) % 4);
+    const b64 = (s + pad).replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out.buffer;
+  }
+
+  function bufToB64url(buf) {
+    const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer || buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  function revivePublicKey(pk) {
+    if (!pk || typeof pk !== "object") return pk;
+    const out = Object.assign({}, pk);
+    if (typeof out.challenge === "string") out.challenge = b64urlToBuf(out.challenge);
+    if (out.user && typeof out.user.id === "string") {
+      out.user = Object.assign({}, out.user, { id: b64urlToBuf(out.user.id) });
+    }
+    const reviveList = (list) => (list || []).map((c) => Object.assign({}, c, {
+      id: typeof c.id === "string" ? b64urlToBuf(c.id) : c.id,
+    }));
+    if (Array.isArray(out.excludeCredentials)) out.excludeCredentials = reviveList(out.excludeCredentials);
+    if (Array.isArray(out.allowCredentials)) out.allowCredentials = reviveList(out.allowCredentials);
+    return out;
+  }
+
+  function serializeCredential(cred) {
+    if (!cred) return {};
+    if (typeof cred.toJSON === "function") return cred.toJSON();
+    const resp = cred.response || {};
+    const body = {
+      id: cred.id,
+      rawId: bufToB64url(cred.rawId),
+      type: cred.type || "public-key",
+      clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
+      response: {
+        clientDataJSON: bufToB64url(resp.clientDataJSON),
+      },
+    };
+    if (cred.authenticatorAttachment) body.authenticatorAttachment = cred.authenticatorAttachment;
+    if (resp.attestationObject) body.response.attestationObject = bufToB64url(resp.attestationObject);
+    if (resp.authenticatorData) body.response.authenticatorData = bufToB64url(resp.authenticatorData);
+    if (resp.signature) body.response.signature = bufToB64url(resp.signature);
+    if (resp.userHandle) body.response.userHandle = bufToB64url(resp.userHandle);
+    if (typeof resp.getTransports === "function") body.response.transports = resp.getTransports();
+    return body;
+  }
+
+  function passkeySupported() {
+    return typeof navigator !== "undefined"
+      && navigator.credentials
+      && typeof navigator.credentials.create === "function"
+      && typeof window !== "undefined"
+      && window.PublicKeyCredential;
+  }
+
+  function createClient(fetchFn, credsApi) {
     const mem = { csrf: null };
+    const f = fetchFn || (typeof fetch === "function" ? fetch.bind(typeof window !== "undefined" ? window : globalThis) : null);
+    const nav = credsApi || (typeof navigator !== "undefined" ? navigator.credentials : null);
 
     async function request(method, url, body) {
       const headers = {};
@@ -431,7 +525,7 @@
       if (mem.csrf && method !== "GET" && method !== "HEAD") {
         headers["X-CSRF-Token"] = mem.csrf;
       }
-      const res = await fetch(url, {
+      const res = await f(url, {
         method,
         headers,
         credentials: "same-origin",
@@ -448,6 +542,32 @@
       return { ok: res.ok, status: res.status, data: data || {} };
     }
 
+    async function registerPasskey() {
+      if (!nav || typeof nav.create !== "function") {
+        return { ok: false, status: 400, data: { detail: "passkey_unsupported" } };
+      }
+      const opts = await request("POST", "/api/auth/passkey/register/options", {});
+      if (!opts.ok) return opts;
+      const cred = await nav.create({ publicKey: revivePublicKey(opts.data.publicKey) });
+      return request("POST", "/api/auth/passkey/register", {
+        challenge_id: opts.data.challenge_id,
+        credential: serializeCredential(cred),
+      });
+    }
+
+    async function authenticatePasskey() {
+      if (!nav || typeof nav.get !== "function") {
+        return { ok: false, status: 400, data: { detail: "passkey_unsupported" } };
+      }
+      const opts = await request("POST", "/api/auth/passkey/authenticate/options", {});
+      if (!opts.ok) return opts;
+      const cred = await nav.get({ publicKey: revivePublicKey(opts.data.publicKey) });
+      return request("POST", "/api/auth/passkey/authenticate", {
+        challenge_id: opts.data.challenge_id,
+        credential: serializeCredential(cred),
+      });
+    }
+
     return {
       get csrf() { return mem.csrf; },
       setCsrf(value) { mem.csrf = value || null; },
@@ -459,6 +579,10 @@
       phoneStart: (phone, channel) => request("POST", "/api/auth/phone/start", { phone, channel: channel || "sms" }),
       phoneVerify: (phone, code) => request("POST", "/api/auth/phone/verify", { phone, code }),
       phoneLink: (phone, code) => request("POST", "/api/auth/phone/link", { phone, code }),
+      googleStart: (body) => request("POST", "/api/auth/google/start", body || {}),
+      appleStart: (body) => request("POST", "/api/auth/apple/start", body || {}),
+      registerPasskey,
+      authenticatePasskey,
       sessions: () => request("GET", "/api/auth/sessions"),
       methods: () => request("GET", "/api/auth/methods"),
       deleteSession: (id) => request("DELETE", "/api/auth/sessions/" + encodeURIComponent(id)),
@@ -514,6 +638,25 @@
       banner("error", errorMessage(ui.lang, res.status, detailOf(res.data)));
     }
 
+    function consumeAuthQuery() {
+      const params = new URLSearchParams(window.location.search);
+      const auth = params.get("auth");
+      const reason = params.get("reason") || params.get("auth_error") || "";
+      if (auth === "error") {
+        banner("error", errorMessage(ui.lang, 400, reason || "error"));
+      } else if (auth === "ok") {
+        banner("ok", t(ui.lang, "linked"));
+      }
+      if (auth) {
+        params.delete("auth");
+        params.delete("reason");
+        params.delete("auth_error");
+        const qs = params.toString();
+        const next = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
+        window.history.replaceState({}, "", next);
+      }
+    }
+
     function applyI18n() {
       document.documentElement.lang = ui.lang;
       writeUiLang(storage, ui.lang);
@@ -554,6 +697,9 @@
       setText("methodsHint", t(ui.lang, "methodsHint"));
       setText("btnLogoutAll", t(ui.lang, "logoutAll"));
       setText("btnAddPhone", t(ui.lang, "addPhone"));
+      setText("btnAddGoogle", t(ui.lang, "addGoogle"));
+      setText("btnAddPasskey", t(ui.lang, "addPasskey"));
+      setText("btnAddApple", t(ui.lang, "addApple"));
       setText("btnCancelLink", t(ui.lang, "cancel"));
       setText("ftHome", t(ui.lang, "home"));
       setText("ftChat", t(ui.lang, "chat"));
@@ -653,7 +799,7 @@
     function localLock() {
       const local = !accountsMode();
       show($("localBanner"), local);
-      ["phoneForm", "codeForm", "recoveryForm", "btnAddPhone"].forEach((id) => {
+      ["phoneForm", "codeForm", "recoveryForm", "btnAddPhone", "btnAddGoogle", "btnAddPasskey", "btnAddApple"].forEach((id) => {
         const el = $(id);
         if (!el) return;
         if (el.tagName === "FORM") {
@@ -746,8 +892,10 @@
         if (methBox) methBox.innerHTML = '<p class="empty-row">' + t(ui.lang, "emptyMethods") + "</p>";
         const all = $("btnLogoutAll");
         if (all) all.disabled = true;
-        const add = $("btnAddPhone");
-        if (add) add.disabled = true;
+        ["btnAddPhone", "btnAddGoogle", "btnAddPasskey", "btnAddApple"].forEach((id) => {
+          const add = $(id);
+          if (add) add.disabled = true;
+        });
         return;
       }
       const [sess, meth] = await Promise.all([client.sessions(), client.methods()]);
@@ -826,6 +974,11 @@
           methBox.appendChild(item);
         });
       }
+      const linked = new Set(methods.map((m) => m.provider));
+      const enabled = (meth.data && meth.data.enabled) || enabledMethods();
+      show($("btnAddGoogle"), !!enabled.google && !linked.has("google"));
+      show($("btnAddPasskey"), !!enabled.passkey);
+      show($("btnAddApple"), !!enabled.apple && !linked.has("apple"));
     }
 
     function bindLang() {
@@ -835,18 +988,63 @@
       if (en) en.addEventListener("click", () => { ui.lang = "en"; applyI18n(); });
     }
 
+    async function startGoogle(intent) {
+      banner();
+      const body = { platform: "web", intent: intent || "login" };
+      if (intent === "link") body.confirm = true;
+      const res = await client.googleStart(body);
+      if (!res.ok) { fail(res); return; }
+      const url = res.data && res.data.authorization_url;
+      if (!url) { banner("error", t(ui.lang, "error")); return; }
+      window.location.href = url;
+    }
+
+    async function startApple(intent) {
+      banner();
+      if (intent === "link") {
+        const res = await client.appleStart({ intent: "link" });
+        if (!res.ok) { fail(res); return; }
+        const url = res.data && res.data.url;
+        if (url) window.location.href = url;
+        else window.location.href = "/api/auth/apple/start";
+        return;
+      }
+      window.location.href = "/api/auth/apple/start";
+    }
+
+    async function startPasskeySignin() {
+      banner();
+      const res = await client.authenticatePasskey();
+      if (!res.ok) { fail(res); return; }
+      window.location.href = "/account";
+    }
+
+    async function addPasskey() {
+      banner();
+      const res = await client.registerPasskey();
+      if (!res.ok) { fail(res); return; }
+      banner("ok", t(ui.lang, "linked"));
+      await renderAccount();
+    }
+
     function bindOAuthClicks() {
-      ["oauthGoogle", "oauthApple", "oauthEmail", "oauthPasskey"].forEach((id) => {
-        const el = $(id);
-        if (!el) return;
-        el.addEventListener("click", () => banner("error", t(ui.lang, "notImplemented")));
+      const g = $("oauthGoogle");
+      const a = $("oauthApple");
+      const e = $("oauthEmail");
+      const p = $("oauthPasskey");
+      if (g) g.addEventListener("click", () => startGoogle("login"));
+      if (a) a.addEventListener("click", () => startApple("signin"));
+      if (e) e.addEventListener("click", () => {
+        window.location.href = "/signin#email";
       });
+      if (p) p.addEventListener("click", () => startPasskeySignin());
     }
 
     async function initSignin() {
       const cfg = await client.config();
       ui.config = cfg.data || {};
       applyI18n();
+      consumeAuthQuery();
       applyOAuth();
       if (localLock()) return;
       const me = await loadMe();
@@ -884,6 +1082,7 @@
       const cfg = await client.config();
       ui.config = cfg.data || {};
       applyI18n();
+      consumeAuthQuery();
       if (localLock()) {
         applyI18n();
         return;
@@ -926,6 +1125,12 @@
         show($("linkPhoneForm"), true);
         fillCountries();
       });
+      const addGoogleBtn = $("btnAddGoogle");
+      if (addGoogleBtn) addGoogleBtn.addEventListener("click", () => startGoogle("link"));
+      const addPasskeyBtn = $("btnAddPasskey");
+      if (addPasskeyBtn) addPasskeyBtn.addEventListener("click", () => addPasskey());
+      const addAppleBtn = $("btnAddApple");
+      if (addAppleBtn) addAppleBtn.addEventListener("click", () => startApple("link"));
       $("linkPhoneForm").addEventListener("submit", (ev) => {
         ev.preventDefault();
         startPhone("sms");
@@ -969,6 +1174,11 @@
     providerLabel,
     formatWhen,
     formatDevice,
+    b64urlToBuf,
+    bufToB64url,
+    revivePublicKey,
+    serializeCredential,
+    passkeySupported,
     createClient,
     boot,
   };

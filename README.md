@@ -67,6 +67,7 @@ Compose sets `DATABASE_URL` and `REDIS_URL`. The app still runs if those pings f
 | `SMS_PROVIDER` | `console` | `console` = local/dev sink only (refused in production). `twilio` = Verify SMS (voice is explicit fallback). See `docs/AUTH.md` |
 | `MAIL_PROVIDER` | `console` | `console` = local/dev sink only (refused in production). `smtp` = generic SMTP. See `docs/AUTH.md` |
 | `APPLE_CLIENT_ID` / `APPLE_TEAM_ID` / `APPLE_KEY_ID` / `APPLE_PRIVATE_KEY` or `APPLE_PRIVATE_KEY_FILE` / `APPLE_REDIRECT_URI` | empty | Sign in with Apple. Off unless every value is set. HTTPS redirect URI must match the Developer account exactly. Never commit the .p8. See `docs/AUTH.md` |
+| `GOOGLE_CLIENT_ID_WEB` / `GOOGLE_CLIENT_SECRET_WEB` / `GOOGLE_CLIENT_ID_ANDROID` / `GOOGLE_CLIENT_ID_IOS` / `GOOGLE_REDIRECT_URI` | empty | Google Sign-In (OIDC, `openid email profile` only). Off unless a client ID and HTTPS redirect URI are set. Separate Cloud projects for dev/prod; one client ID per platform. Optional `GOOGLE_CONSENT_HL=ru`. See `docs/GOOGLE_SCOPES.md` |
 | `S3_ENDPOINT` `S3_BUCKET` `S3_ACCESS_KEY` `S3_SECRET_KEY` `S3_REGION` | empty | R2/MinIO/AWS archive. Empty = local JSONL |
 | `COMMERCIAL_API_URL` / `COMMERCIAL_API_TOKEN` / `COMMERCIAL_WEBHOOK_SECRET` | empty | Proprietary service. Empty = stubs |
 | `COMMERCIAL_DEV_ENTITLEMENTS` / `COMMERCIAL_DEV_PREMIUM` | empty / off | Local premium stub (ignored in production) |
@@ -127,7 +128,7 @@ Never put real keys in source. Empty `SDK_API_KEYS` disables the SDK routes.
 ## Docs
 
 - `docs/ARCHITECTURE.md` — folders and API boundary
-- `docs/AUTH.md` — M10 stages 0–1 + phone (sessions, CSRF, Twilio Verify)
+- `docs/AUTH.md` — M10 sessions, phone, email, Apple, Google, passkeys
 - `docs/VOICE_TRANSCRIPTION.md` — premium on-demand note STT, merge notes vs #5 / editing
 - `docs/ROADMAP.md` — next PRs, including unverified vendor names
 - `docs/sdk/` — game-embed SDK (EN + RU), plan, OpenAPI

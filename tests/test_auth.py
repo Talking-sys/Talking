@@ -315,7 +315,7 @@ def test_auth_config_is_public_and_has_no_secrets(make_client):
     assert body["methods"]["google"] is False
     assert body["methods"]["apple"] is False
     assert body["methods"]["email"] is False
-    assert body["methods"]["passkey"] is False
+    assert body["methods"]["passkey"] is True
     blob = r.text.lower()
     assert "twilio" not in blob
     assert "token" not in blob
@@ -345,10 +345,14 @@ def test_auth_pages_and_methods_enabled(make_client):
     assert 'id="phoneNational"' in signin.text
     assert 'id="btnAnonymous"' not in signin.text
     assert 'id="btnCallMe"' in signin.text
+    assert 'id="oauthGoogle"' in signin.text
+    assert 'id="oauthPasskey"' in signin.text
     account = c.get("/account")
     assert account.status_code == 200
     assert 'id="sessionList"' in account.text
     assert 'id="methodList"' in account.text
+    assert 'id="btnAddGoogle"' in account.text
+    assert 'id="btnAddPasskey"' in account.text
     r = _session(c)
     methods = c.get("/api/auth/methods")
     assert methods.status_code == 200
@@ -357,6 +361,10 @@ def test_auth_pages_and_methods_enabled(make_client):
     assert body["enabled"]["phone"] is True
     assert body["enabled"]["anonymous"] is False
     assert body["enabled"]["google"] is False
+    assert body["enabled"]["passkey"] is True
+    providers = c.get("/api/auth/providers").json()["providers"]
+    assert providers["google"] is False
+    assert providers["passkey"] is True
     assert r.status_code == 200
 
 

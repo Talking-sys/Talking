@@ -199,13 +199,15 @@ def test_playwright_phone_methods_and_oauth(make_client):
                     "country_allowlist": [],
                 },
             ))
+            gpage.route("**/api/auth/google/start", lambda route: route.fulfill(
+                status=200, content_type="application/json",
+                json={"authorization_url": origin + "/signin?google=stub"},
+            ))
             gpage.goto(origin + "/signin", wait_until="domcontentloaded")
             gpage.wait_for_selector("#oauthGoogle:not([hidden])")
             assert gpage.locator("#oauthApple").get_attribute("hidden") is None
             gpage.click("#oauthGoogle")
-            gpage.wait_for_selector("[data-testid=auth-error]:not([hidden])")
-            assert "ещё не включён" in gpage.locator("[data-testid=auth-error]").inner_text().lower() or \
-                "not available" in gpage.locator("[data-testid=auth-error]").inner_text().lower()
+            gpage.wait_for_url("**/signin?google=stub")
             gpage.screenshot(path=str(ARTIFACTS / "auth_signin_oauth.png"), full_page=True)
             guest.close()
             browser.close()

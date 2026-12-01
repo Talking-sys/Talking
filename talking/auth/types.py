@@ -96,3 +96,39 @@ class ChallengeRecord:
     ip_hash: str | None = None
     user_id: str | None = None
     target_enc: str | None = None
+
+
+@dataclass
+class OAuthStateRecord:
+    """Server-side OIDC dance (PKCE verifier, nonce hash). Never send to the browser."""
+    id: str
+    state_hash: str
+    nonce_hash: str
+    code_verifier_enc: str
+    platform: str
+    intent: str  # login | link
+    redirect_uri: str
+    client_id: str
+    created_at: datetime = field(default_factory=_now)
+    expires_at: datetime = field(default_factory=lambda: _now() + timedelta(minutes=10))
+    consumed_at: datetime | None = None
+    ip_hash: str | None = None
+    user_id: str | None = None
+
+
+@dataclass
+class CredentialRecord:
+    id: str
+    user_id: str
+    identity_id: str
+    credential_id: bytes
+    public_key: bytes
+    sign_count: int = 0
+    transports: list[str] | None = None
+    aaguid: str | None = None
+    backup_eligible: bool = False
+    backup_state: bool = False
+    device_label: str | None = None
+    cloned_at: datetime | None = None
+    created_at: datetime = field(default_factory=_now)
+    last_used_at: datetime | None = None

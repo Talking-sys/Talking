@@ -1,9 +1,9 @@
-# Auth (M10 stages 0–2 + phone + Sign in with Apple)
+# Auth (M10 stages 0–4 + phone + Sign in with Apple + Google + passkeys)
 
 Copyright (C) 2026 hateaboutyouone. Contact: hateaboutyou111@icloud.com.
 
 This document describes **what shipped** in the auth PRs and **what is left**.
-Google OAuth still requests only `openid email profile` — see `docs/GOOGLE_SCOPES.md`.
+Google OAuth requests only `openid email profile` — see `docs/GOOGLE_SCOPES.md`.
 Commercial entitlements stay behind `COMMERCIAL_API_URL` and are keyed by opaque user UUIDs.
 
 The owner later **added phone number sign-in / sign-up**. Codes arrive by **SMS**.
@@ -20,7 +20,7 @@ original §13 plan. It reuses `identities` / `login_challenges` / `sessions`.
 | `AUTH_MODE` | When | Behaviour |
 |---|---|---|
 | `local` (default in development and tests) | Home Wi-Fi translator, pytest, Playwright | Single operator id (`USER_ID` or `local`). Not an anonymous user. HTTP uses that identity; WebSockets still require a signed token. |
-| `accounts` | Hosted multi-user | Cookie sessions, CSRF, phone + email + Apple (when configured). Unauthenticated clients are not users. Missing WS cookies/tokens close the socket. |
+| `accounts` | Hosted multi-user | Cookie sessions, CSRF, phone + email + Apple + Google (when configured) + passkeys. Unauthenticated clients are not users. Missing WS cookies/tokens close the socket. |
 
 `AUTH_MODE=local` is **refused** when `APP_ENV=production`. Production also requires
 `APP_SECRET_KEY` (≥32 chars) and `LOG_SALT`. Production `accounts` requires `DATABASE_URL`.
@@ -42,7 +42,7 @@ production.
 - `users.status` is `active | deleting | deleted`. Nickname unique and nullable.
   `profile_private` defaults true. User ids are UUIDs.
 - `identities` unique (`provider`, `subject`). Providers here: `phone`, `email`,
-  `apple`. Phone subject is `HMAC(phone)`; `phone_enc` is AES-GCM with
+  `apple`, `google`, `passkey`. Phone subject is `HMAC(phone)`; `phone_enc` is AES-GCM with
   `DB_ENCRYPTION_KEY` (hash-only if the key is missing). Email subject / `email_hash`
   is `HMAC(email)`; `email_enc` is AES-GCM with the same key (omitted when missing).
   Email identities are created only after the code or link is verified
@@ -53,7 +53,8 @@ production.
   with `DATABASE_URL`).
 - CI runs Postgres and an Alembic upgrade / downgrade / upgrade test (`TEST_DATABASE_URL`).
 
-Passkeys, Google OAuth, and WebAuthn challenges are **not** implemented here.
+Google OAuth state/nonce/PKCE live in `oauth_states` (migration `003_google_oauth_states`, 10 min, single use).
+WebAuthn public keys and sign counts live in `webauthn_credentials` (migration `004_webauthn_credentials`).
 Apple OAuth state/nonce/PKCE live in `login_challenges` (`kind=apple_oauth`, 10 min, single use).
 
 ## Stage 1 — sessions and server-side identity
@@ -75,7 +76,7 @@ Endpoints:
 - `POST /api/auth/logout` / `POST /api/auth/logout-all`
 - `GET /api/auth/me` / `GET /api/auth/sessions` / `DELETE /api/auth/sessions/{id}`
 - `GET /api/auth/methods` / `DELETE /api/auth/methods/{id}` — unlink a sign-in method (not the last one)
-- `GET /api/auth/providers` — which sign-in methods are configured (`apple` is false until env is set)
+- `GET /api/auth/providers` — which sign-in methods are configured (`apple` / `google` are false until env is set; `passkey` is true in `accounts` mode)
 
 CSRF: `SameSite=Lax` + `Origin` / `Sec-Fetch-Site` + `X-CSRF-Token` on POST/PATCH/DELETE
 when a session cookie is present. **Empty `Origin` is rejected.** CORS with credentials
@@ -142,13 +143,16 @@ Static pages on the existing cookie session. **No tokens in `localStorage`**
 (CSRF stays in memory; `ui_lang` may be stored like the rest of the app).
 
 - **Sign-in** (`/signin`): phone (country + number, SMS code, resend cooldown,
-  explicit “call me instead”), optional recovery code. There is **no** continue
-  anonymously. Google / Apple / email / passkey **buttons** render only when
-  `GET /api/auth/config` reports them enabled (`AUTH_GOOGLE`, `AUTH_APPLE`,
-  `AUTH_EMAIL`, `AUTH_PASSKEY`; default off). Email and Apple **APIs** are
-  already shipped; Google and passkey backends are still later stages.
+  explicit “call me instead”), optional recovery code, Google / Apple / email /
+  passkey when enabled. There is **no** continue anonymously. Buttons render
+  when `GET /api/auth/config` reports them enabled. `AUTH_APPLE` / `AUTH_EMAIL`
+  / `AUTH_GOOGLE` / `AUTH_PASSKEY` default off (UI overlay). Google also appears
+  when OIDC client IDs + HTTPS redirect URI are set. Passkeys appear in
+  `accounts` mode (WebAuthn needs HTTPS / localhost).
 - **Account security** (`/account`): sessions and devices (revoke one, sign out
-  everywhere) and linked methods (add phone, unlink but never the last method).
+  everywhere) and linked methods (add phone / Google / Apple / passkey; unlink
+  but never the last method). Linking Google or a passkey needs a **fresh**
+  session (issued within 10 minutes). Google link also requires `confirm: true`.
 - Russian and English. One column on a phone, two columns from 840px.
 - Rate-limit errors (`429`, `resend_cooldown`, `attempts_exhausted`) have
   dedicated copy.
@@ -224,6 +228,73 @@ Paid **Apple Developer Program** membership. Then:
 7. Apple requires an account-deletion path (stage 7 UI). The S2S
    `account-delete` / `consent-revoked` handler is already wired.
 
+## Google Sign-In (stage 3)
+
+**Off unless configured.** Empty Google env vars keep Google routes at **503
+`google_unconfigured`**. `GET /api/auth/providers` reports `google: true` only
+when `AUTH_MODE=accounts` **and** at least one platform client ID plus an HTTPS
+redirect URI are set. `GOOGLE_OAUTH_ENABLED=0` forces the feature off.
+
+Scopes are **only** `openid email profile`. No `access_type=offline`, no
+incremental consent, no Gmail/Drive/Contacts. Tokens stay on the server (never
+`localStorage`). Identity key is HMAC of Google `sub` (`LOG_SALT`); matching
+emails never merge accounts.
+
+Use **separate Google Cloud projects** for development and production, and a
+**distinct OAuth client ID per platform** (web / Android / iOS). Do not reuse
+one client. Russian-localized consent is a Cloud Console + `GOOGLE_CONSENT_HL`
+config note — see `docs/GOOGLE_SCOPES.md`.
+
+Flow: authorization **code** + **PKCE S256** + **state** + **nonce**. ID token
+is verified against Google JWKS (RS256, `iss`, `aud` = the platform client id,
+`exp`, `nonce`).
+
+1. `POST /api/auth/google/start` `{platform?: "web"|"android"|"ios", intent?:
+   "login"|"link", confirm?: true}` — returns `{authorization_url}`. Link
+   requires a signed-in **fresh** session and `confirm: true`.
+2. `GET` / `POST /api/auth/google/callback` — browser GET sets session cookies
+   and 303s to `/account?auth=ok` (or `/signin?auth=error&reason=`). POST
+   returns JSON for native clients.
+3. `GET /api/auth/google` — public status (`enabled`, platforms, scopes). No
+   secrets.
+4. Unlink: `DELETE /api/auth/methods/{id}`. Linking a `sub` that already
+   belongs to someone else → **409 `google_taken`** (no auto-merge).
+
+What the owner must provide (never commit real values):
+
+- Dev Cloud project + prod Cloud project (two projects).
+- `GOOGLE_CLIENT_ID_WEB` + `GOOGLE_CLIENT_SECRET_WEB` (web).
+- `GOOGLE_CLIENT_ID_ANDROID` / `GOOGLE_CLIENT_ID_IOS` (native; no secret).
+- `GOOGLE_REDIRECT_URI` (HTTPS, exact match, typically
+  `https://<host>/api/auth/google/callback`). Optional per-platform
+  `GOOGLE_REDIRECT_URI_WEB` / `_ANDROID` / `_IOS`.
+- Authorized JavaScript origins and redirect URIs in the Cloud Console.
+- Support email **hateaboutyou111@icloud.com**, live `/privacy` and `/terms`.
+- Optional `GOOGLE_CONSENT_HL=ru` to hint the consent-screen language.
+
+## Passkeys / WebAuthn (stage 4)
+
+**On in `accounts` mode.** The RP id is the host of `PUBLIC_ORIGIN` (fallback:
+request host). Timeout 60 s; challenges 120 s, hashed, single use. Identity
+subject is HMAC of the credential id. Clone detection: a sign count that does
+not strictly increase marks the credential cloned; further sign-in with it is
+rejected (`cloned_credential`).
+
+1. `POST /api/auth/passkey/register/options` then
+   `POST /api/auth/passkey/register` `{challenge_id, credential}` — add a
+   passkey. Signed-in, CSRF, **fresh** session.
+2. `POST /api/auth/passkey/authenticate/options` then
+   `POST /api/auth/passkey/authenticate` — discoverable or allow-list sign-in.
+   Sets session cookies.
+3. Each credential is its own `passkey` identity. A second device is a second
+   method. Unlink: `DELETE /api/auth/methods/{id}` (not the last method);
+   the WebAuthn row is deleted with the identity.
+4. Duplicate credential id → **409 `passkey_taken`**.
+
+`py_webauthn` (BSD-3-Clause) verifies attestation/assertion. No anonymous
+accounts: register requires an existing session (phone / email / Apple /
+Google first).
+
 ## Email (stage 2)
 
 **Provider:** pluggable `MailProvider`. Generic **SMTP** (`smtplib`, stdlib) is the
@@ -258,14 +329,14 @@ Flow:
 Emails, codes, and tokens are never logged. Identity `subject` is HMAC, not the
 address. Plus-tags are distinct addresses.
 
-## Left for later stages (3–7)
+## Left for later stages (6–7)
 
 | Stage | Scope |
 |---|---|
-| 3 | Google OAuth (`openid email profile` only). No auto-merge on email. |
-| 4 | Passkeys / WebAuthn. |
+| 3 | ~~Google OAuth~~ **done** (this document). `openid email profile` only. No auto-merge. |
+| 4 | ~~Passkeys / WebAuthn~~ **done** (this document). |
 | 5 | ~~Sign in with Apple~~ **done** (this document). Equal-prominence **button** is stage 6. |
-| 6 | Remaining onboarding chrome (profile, passkey create). Sign-in / sessions UI is in this PR. No anonymous accounts. |
+| 6 | Remaining onboarding chrome (profile). Sign-in / sessions / Google / passkey UI is in this PR. No anonymous accounts. |
 | 7 | Account deletion, export, audit log UI; 90-day `auth_events` purge job. Full wipe after Apple `account-delete` when other methods remain is still a product decision. |
 
 ## Effort (implementation, not calendar)
@@ -274,10 +345,9 @@ Stages 0–1 were scoped at about **2–3 focused days**. Phone is about **+1–
 (provider abstraction, E.164, abuse controls, link/no-merge). Email (stage 2) is
 about **+1 day** (SMTP/console providers, OTP + magic link, the same rate limits
 and no-merge rules). Apple is about **+1 day** once the Developer account,
-Services ID, key, and exact redirect URI exist. Remaining stages 3–4, 6–7 are
-about **7–10 days** depending on Google console setup. Whole M10 plan including
-phone, email, and Apple: roughly **13–17 days** of implementation once secrets
-and provider accounts exist.
+Services ID, key, and exact redirect URI exist. Google + passkeys (stages 3–4)
+are implemented here; they still need Cloud Console client IDs before production
+sign-in works. Remaining stages 6–7 are onboarding chrome and deletion UI.
 
 ## Env (placeholders only — never commit real values)
 
@@ -287,4 +357,7 @@ See `.env.example`: `AUTH_MODE`, `PUBLIC_ORIGIN`, `LOG_SALT`, `DB_ENCRYPTION_KEY
 `SMS_DEFAULT_REGION`, `MAIL_PROVIDER`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`,
 `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_STARTTLS`, `SMTP_SSL`, `APPLE_CLIENT_ID`,
 `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` / `APPLE_PRIVATE_KEY_FILE`,
-`APPLE_REDIRECT_URI`, `AUTH_GOOGLE`, `AUTH_APPLE`, `AUTH_EMAIL`, `AUTH_PASSKEY`.
+`APPLE_REDIRECT_URI`, `GOOGLE_OAUTH_ENABLED`, `GOOGLE_CLIENT_ID_WEB`,
+`GOOGLE_CLIENT_SECRET_WEB`, `GOOGLE_CLIENT_ID_ANDROID`, `GOOGLE_CLIENT_ID_IOS`,
+`GOOGLE_REDIRECT_URI` (and optional per-platform `GOOGLE_REDIRECT_URI_*`),
+`GOOGLE_CONSENT_HL`, `AUTH_GOOGLE`, `AUTH_APPLE`, `AUTH_EMAIL`, `AUTH_PASSKEY`.
